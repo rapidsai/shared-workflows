@@ -176,10 +176,10 @@ jobs:
             echo "base-images=${bases}"
           } >> "${GITHUB_OUTPUT}"
       - name: Prepare frozen candidate build inputs
-        uses: rapidsai/shared-actions/release-candidate-dependencies@69226d290c628399642d4c583f430bb46cac8cf8
+        uses: rapidsai/shared-actions/release-candidate-dependencies@6ab11336b662e30a1def0676ea4b70eab04d0f23
         env:
           RELEASE_CANDIDATE_SHARED_ACTIONS_REPOSITORY: rapidsai/shared-actions
-          RELEASE_CANDIDATE_SHARED_ACTIONS_REVISION: '69226d290c628399642d4c583f430bb46cac8cf8'
+          RELEASE_CANDIDATE_SHARED_ACTIONS_REVISION: '6ab11336b662e30a1def0676ea4b70eab04d0f23'
         with:
           producer-repository: rapidsai/ci-imgs
           producer-sha: ${{ inputs.sha }}
@@ -351,7 +351,7 @@ jobs:
           role-to-assume: arn:aws:iam::279114543810:role/gha-oidc-rc-release-build
       - name: Publish run-bound private image catalog
         if: ${{ steps.row-reuse.outputs.reused != 'true' }}
-        uses: rapidsai/shared-actions/release-catalog-dispatch@69226d290c628399642d4c583f430bb46cac8cf8
+        uses: rapidsai/shared-actions/release-catalog-dispatch@6ab11336b662e30a1def0676ea4b70eab04d0f23
         with:
           producer-repository: rapidsai/ci-imgs
           config: >-
