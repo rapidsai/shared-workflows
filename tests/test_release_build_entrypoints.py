@@ -50,9 +50,12 @@ def test_entrypoint_is_the_candidate_build_job_with_an_input_matrix(family):
     assert "needs." not in (WORKFLOWS / f"{family}-release.yaml").read_text().split("jobs:", 1)[1]
 
 
-def run_gate(family, run_candidate, image_preflight, role):
+TRAIN = "0123456789abcdef" * 4
+
+
+def run_gate(family, run_candidate, image_preflight, role, train=TRAIN):
     step = yaml.safe_load((WORKFLOWS / f"{family}-release.yaml").read_text())["jobs"]["build"]["steps"][2]
-    env = {**os.environ, "RUN_CANDIDATE": run_candidate, "IMAGE_PREFLIGHT": image_preflight, "CANDIDATE_ROLE": role}
+    env = {**os.environ, "RUN_CANDIDATE": run_candidate, "IMAGE_PREFLIGHT": image_preflight, "CANDIDATE_ROLE": role, "TRAIN_SHA256": train}
     return subprocess.run(  # nosec B603 - checked-in step, test-controlled environment
         [shutil.which("bash"), "-c", step["run"]], env=env, capture_output=True, text=True, check=False
     )
@@ -65,6 +68,37 @@ def test_gate_admits_only_release_build_candidates_without_preflight(family):
         result = run_gate(family, *refused)
         assert result.returncode != 0
         assert "only release-build candidates" in result.stderr
+
+
+@pytest.mark.parametrize("family", entrypoints.FAMILIES)
+def test_gate_requires_the_callers_train_digest(family):
+    assert run_gate(family, "true", "false", "release-build", TRAIN).returncode == 0
+    for refused in ("", TRAIN.upper(), TRAIN[:63], TRAIN + "0", "g" * 64, f" {TRAIN}", f"{TRAIN}\n"):
+        result = run_gate(family, "true", "false", "release-build", refused)
+        assert result.returncode != 0, repr(refused)
+        assert "64 lowercase hex characters" in result.stderr
+
+
+@pytest.mark.parametrize("family", entrypoints.FAMILIES)
+def test_release_builds_never_resolve_a_train_of_their_own(family):
+    text = (WORKFLOWS / f"{family}-release.yaml").read_text()
+    assert "steps.candidate-context.outputs.train-sha256" not in text
+    assert "inputs.candidate-train-sha256 ||" not in text
+    step = yaml.safe_load(text)["jobs"]["build"]["steps"][2]
+    assert step["env"]["TRAIN_SHA256"] == "${{ inputs.candidate-train-sha256 }}"
+    assert "${{" not in step["run"]
+
+
+def test_a_train_fallback_that_survives_generation_fails():
+    text = (WORKFLOWS / "wheels-build-candidate.yaml").read_text()
+    changed = text.replace(
+        "${{ inputs.candidate-train-sha256 || steps.candidate-context.outputs.train-sha256 }}",
+        "${{ steps.candidate-context.outputs.train-sha256 || inputs.candidate-train-sha256 }}",
+        1,
+    )
+    assert changed != text
+    with pytest.raises(entrypoints.EntrypointError, match="train"):
+        entrypoints.generate(changed, "wheels-build")
 
 
 def test_changed_candidate_shape_fails_instead_of_guessing():

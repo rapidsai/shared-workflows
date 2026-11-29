@@ -250,9 +250,15 @@ jobs:
           RUN_CANDIDATE: ${{ steps.release-policy.outputs.run-candidate }}
           IMAGE_PREFLIGHT: ${{ steps.release-policy.outputs.image-preflight }}
           CANDIDATE_ROLE: ${{ inputs.candidate-role }}
+          TRAIN_SHA256: ${{ inputs.candidate-train-sha256 }}
         run: |
           if [[ "${RUN_CANDIDATE}" != true || "${IMAGE_PREFLIGHT}" != false || "${CANDIDATE_ROLE}" != release-build ]]; then
             echo "release build entrypoints run only release-build candidates without image preflight" >&2
+            exit 1
+          fi
+          # A release build always names its train; a blank or malformed digest is an error, never a reason to look one up.
+          if [[ ! "${TRAIN_SHA256}" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "release builds require candidate-train-sha256 to be 64 lowercase hex characters (got '${TRAIN_SHA256}')" >&2
             exit 1
           fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -315,7 +321,7 @@ jobs:
       - name: Select frozen release-candidate unit version
         uses: $/.github/actions/select-candidate-version
         with:
-          candidate-train-sha256: ${{ inputs.candidate-train-sha256 || steps.candidate-context.outputs.train-sha256 }}
+          candidate-train-sha256: ${{ inputs.candidate-train-sha256 }}
           artifact-family: conda
           repository: ${{ inputs.repo || github.repository }}
           source-sha: ${{ env.RAPIDS_SHA }}
@@ -327,7 +333,7 @@ jobs:
           row-identity: ${{ inputs.candidate-row-identity }}
           producer-repository: ${{ inputs.candidate-producer-repository-id != '' && inputs.repo || '' }}
           producer-sha: ${{ inputs.candidate-producer-repository-id != '' && (env.RAPIDS_SHA) || '' }}
-          candidate-train-sha256: ${{ inputs.candidate-train-sha256 || steps.candidate-context.outputs.train-sha256 }}
+          candidate-train-sha256: ${{ inputs.candidate-train-sha256 }}
           prepare-conda-channel: 'true'
           artifact-family: conda
           arch: ${{ matrix.ARCH }}
@@ -486,7 +492,7 @@ jobs:
               "artifact_directory": ".release-candidate-artifacts/conda"
             }
           source-artifact-name: ${{ steps.package-name.outputs.RAPIDS_PACKAGE_NAME }}
-          candidate-train-sha256: ${{ inputs.candidate-train-sha256 || steps.candidate-context.outputs.train-sha256 }}
+          candidate-train-sha256: ${{ inputs.candidate-train-sha256 }}
           upload-to-s3: 'true'
           candidate-matrix-arch: ${{ matrix.ARCH }}
           candidate-matrix-cuda-version: ${{ matrix.CUDA_VER }}

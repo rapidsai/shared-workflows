@@ -111,13 +111,22 @@ POLICY_STEPS = f"""      - name: Evaluate the build policy for this release buil
           RUN_CANDIDATE: ${{{{ steps.{POLICY_STEP}.outputs.run-candidate }}}}
           IMAGE_PREFLIGHT: ${{{{ steps.{POLICY_STEP}.outputs.image-preflight }}}}
           CANDIDATE_ROLE: ${{{{ inputs.candidate-role }}}}
+          TRAIN_SHA256: ${{{{ inputs.candidate-train-sha256 }}}}
         run: |
           if [[ "${{RUN_CANDIDATE}}" != true || "${{IMAGE_PREFLIGHT}}" != false || "${{CANDIDATE_ROLE}}" != release-build ]]; then
             echo "release build entrypoints run only release-build candidates without image preflight" >&2
             exit 1
           fi
+          # A release build always names its train; a blank or malformed digest is an error, never a reason to look one up.
+          if [[ ! "${{TRAIN_SHA256}}" =~ ^[0-9a-f]{{64}}$ ]]; then
+            echo "release builds require candidate-train-sha256 to be 64 lowercase hex characters (got '${{TRAIN_SHA256}}')" >&2
+            exit 1
+          fi
 """
+TRAIN_FALLBACK = "${{ inputs.candidate-train-sha256 || steps.candidate-context.outputs.train-sha256 }}"
 REPLACEMENTS = (
+    # The caller always gives a release build its train; the gate step above refuses a blank one.
+    (TRAIN_FALLBACK, "${{ inputs.candidate-train-sha256 }}"),
     ("needs.policy.outputs.", f"steps.{POLICY_STEP}.outputs."),
     # Only read by steps that run when image preflight input is given, which the policy step refuses.
     ("${{ needs.prepare-build-matrix.outputs.preflight-document-sha256 }}", '""'),
@@ -235,6 +244,8 @@ def generate(text: str, family: str) -> str:
     body = "".join(edited)
     for old, new in REPLACEMENTS:
         body = body.replace(old, new)
+    if "steps.candidate-context.outputs.train-sha256" in body:
+        raise EntrypointError(f"{family}-candidate.yaml resolves a train other than the caller's candidate-train-sha256")
     body = _name_the_build(body, family)
     body = _skip_reused_rows(body, family)
     if "needs." in body:
