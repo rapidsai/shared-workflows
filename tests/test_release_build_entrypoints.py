@@ -218,3 +218,12 @@ def test_a_step_condition_the_generator_cannot_extend_fails():
     assert changed != text
     with pytest.raises(entrypoints.EntrypointError, match="condition"):
         entrypoints.generate(changed, "wheels-build")
+
+
+def test_shared_checks_workflow_does_not_run_this_repositorys_own_test():
+    # checks.yaml runs in the calling repository (cudf, rmm, ...), which has no tests/candidate-workflow-contracts.sh;
+    # that script runs as this repository's own pre-commit hook instead.
+    workflow = yaml.safe_load((WORKFLOWS / "checks.yaml").read_text())
+    runs = [step.get("run", "") for job in workflow["jobs"].values() for step in job.get("steps", [])]
+    assert runs
+    assert not [run for run in runs if "tests/candidate-workflow-contracts.sh" in run]
