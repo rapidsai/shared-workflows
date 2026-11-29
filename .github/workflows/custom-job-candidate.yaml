@@ -260,7 +260,7 @@ jobs:
         uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with:
           repository: rapidsai/gha-tools
-          ref: ab4aca42a4c3094d9095dbe00024b3150c1eb66f
+          ref: 8245bc8c057864faf975dfba6dcf397def3501e0
           path: candidate-gha-tools
           persist-credentials: false
       - name: Select frozen release-candidate version helper
