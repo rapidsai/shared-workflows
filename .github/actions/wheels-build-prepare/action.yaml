@@ -63,7 +63,7 @@ runs:
         persist-credentials: false
     - name: Setup caller cache
       if: ${{ inputs.caller-cache == 'true' }}
-      uses: rapidsai/shared-actions/setup-caller-cache@b75c1320b4dc647ba2e8721cb13b6252240ecee6
+      uses: rapidsai/shared-actions/setup-caller-cache@d5bf98bf34c8b05f46e2c64b29580b5ba7f6fc29
       with:
         cache-paths: ${{ inputs.cache-paths }}
         cache-key-prefix: ${{ inputs.cache-key-prefix }}
@@ -73,7 +73,7 @@ runs:
         cache-read-only: ${{ inputs.cache-read-only }}
         matrix: ${{ inputs.matrix }}
     - name: Standardize repository information
-      uses: rapidsai/shared-actions/rapids-github-info@b75c1320b4dc647ba2e8721cb13b6252240ecee6
+      uses: rapidsai/shared-actions/rapids-github-info@d5bf98bf34c8b05f46e2c64b29580b5ba7f6fc29
       with:
         repo: ${{ inputs.repo }}
         branch: ${{ inputs.branch }}
