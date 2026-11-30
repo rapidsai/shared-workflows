@@ -48,7 +48,7 @@ repos:
     rev: v0.11.0.1-1
     hooks:
       - id: shellcheck
-        files: ^(\.github/actions/(select-candidate-version/select|evaluate-build-policy/evaluate|select-candidate-matrix/select)\.sh|ci/maven-publish/.*\.sh|ci/publication-rehearsal/sign_maven_fixture\.sh|tests/(candidate-workflow-contracts|select-candidate-version)\.sh)$
+        files: ^(\.github/actions/(select-candidate-version/select|evaluate-build-policy/evaluate|select-candidate-matrix/select|check-release-sccache/check)\.sh|ci/maven-publish/.*\.sh|ci/publication-rehearsal/sign_maven_fixture\.sh|tests/(candidate-workflow-contracts|select-candidate-version)\.sh)$
   - repo: https://github.com/rapidsai/pre-commit-hooks
     rev: v1.7.0
     hooks:
@@ -84,7 +84,7 @@ repos:
         always_run: true
       - id: release-workflow-tests
         name: release entrypoint, image and matrix tests
-        entry: python -B -m pytest -q tests/test_release_build_entrypoints.py tests/test_ci_images_ghcr.py tests/test_ci_images_row_reuse.py tests/test_wheel_staged_outputs.py tests/test_candidate_image_matrix.py tests/test_candidate_producer_sha.py tests/test_compute_matrix_python_versions.py tests/test_release_catalog_producer_key.py tests/test_release_job_summaries.py
+        entry: python -B -m pytest -q tests/test_release_build_entrypoints.py tests/test_ci_images_ghcr.py tests/test_ci_images_row_reuse.py tests/test_wheel_staged_outputs.py tests/test_candidate_image_matrix.py tests/test_candidate_producer_sha.py tests/test_compute_matrix_python_versions.py tests/test_release_catalog_producer_key.py tests/test_release_job_summaries.py tests/test_check_release_sccache.py
         language: python
         additional_dependencies: [pytest==8.4.2, pyyaml==6.0.3]
         pass_filenames: false

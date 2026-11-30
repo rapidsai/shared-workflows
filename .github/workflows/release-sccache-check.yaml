@@ -1,0 +1,92 @@
+# Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# The release file's early sccache check: before any release build starts, prove on each architecture that a
+# compile is built by sccache-dist, written to the shared cache with the release-build role, and read back.
+# Release run 46293193320 compiled every project while every cache write failed, and nothing reported it.
+name: Check the release compiler cache
+
+on:
+  workflow_call:
+    inputs:
+      candidate-matrix:
+        description: >-
+          {"include": [...]} with one row per architecture: ARCH and the candidate_image_key of a ci-wheel image
+          this release builds in, written into the release file by its generator.
+        required: true
+        type: string
+      candidate-image-map:
+        description: >-
+          JSON map from candidate_image_key to its train's verified CI image,
+          ghcr.io/rapidsai/release-candidates/ci-wheel@sha256:<digest>.
+        required: true
+        type: string
+      sccache:
+        description: The train's candidate_build_policy.sccache, "true" or "false". When false there is nothing to check.
+        required: true
+        type: string
+      node_type:
+        description: Runner label suffix; runner labels are linux-<arch>-<node_type>.
+        required: false
+        type: string
+        default: cpu4
+
+defaults:
+  run:
+    shell: bash
+
+permissions: {}
+
+jobs:
+  check:
+    name: ${{ matrix.ARCH }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(inputs.candidate-matrix) }}
+    runs-on: "linux-${{ matrix.ARCH }}-${{ inputs.node_type }}"
+    permissions:
+      contents: read
+      id-token: write
+      packages: read
+    container:
+      # ci-wheel, not ci-conda: ci-conda removes its system compilers, and conda builds get theirs from conda-forge.
+      image: ${{ fromJSON(inputs.candidate-image-map)[matrix.candidate_image_key] }} # zizmor: ignore[unpinned-images] - the first step requires a digest
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ github.token }}
+      env:
+        RAPIDS_RELEASE_CANDIDATE: true
+        RAPIDS_RELEASE_CANDIDATE_SCCACHE: ${{ inputs.sccache }}
+    steps:
+      - name: Require the train's verified wheel image
+        env:
+          IMAGE: ${{ fromJSON(inputs.candidate-image-map)[matrix.candidate_image_key] }}
+          FAMILY: ci-wheel
+        run: |
+          if [[ ! "${IMAGE}" =~ ^ghcr\.io/rapidsai/release-candidates/${FAMILY}@sha256:[0-9a-f]{64}$ ]]; then
+            echo "the sccache check runs only in its train's ${FAMILY} image (got '${IMAGE}')" >&2
+            exit 1
+          fi
+      - name: Require the train's sccache policy
+        env:
+          SCCACHE_POLICY: ${{ inputs.sccache }}
+        run: |
+          if [[ "${SCCACHE_POLICY}" != true && "${SCCACHE_POLICY}" != false ]]; then
+            echo "sccache must be true or false, not '${SCCACHE_POLICY}'" >&2
+            exit 1
+          fi
+      - name: Configure release-build credentials
+        if: ${{ inputs.sccache == 'true' }}
+        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+        with:
+          aws-region: us-east-2
+          role-duration-seconds: 3600 # 1h, the role's maximum session duration
+          role-to-assume: arn:aws:iam::279114543810:role/gha-oidc-rc-release-build
+      - name: Setup sccache-dist
+        if: ${{ inputs.sccache == 'true' }}
+        uses: rapidsai/shared-actions/setup-sccache-dist@4c7d531fb2693a1d966eb99ddb9c3dc3aced1241
+        with:
+          # A release build waits up to two hours for a distributed compile; the check fails in minutes instead.
+          max-retries: 2
+          request-timeout: 300
+      - name: Write and read back the shared compiler cache
+        uses: $/.github/actions/check-release-sccache
