@@ -30,10 +30,12 @@ def test_catalog_key_reads_the_producer_name(family, kind):
     config = build_steps[companion]["with"]["config"]
     assert "github.event.repository.name" not in config
     assert f"format('{FAMILIES[family]}:{{0}}', steps.{NAMING_STEP}.outputs.name)" in config
-    # A named producer is built from inputs.repo; otherwise the caller is the producer, as before.
-    assert build_steps[naming]["env"]["REPOSITORY"] == (
-        "${{ inputs.candidate-producer-repository-id != '' && inputs.repo || github.repository }}"
-    )
+    # A release entrypoint always builds inputs.repo. A candidate build with no named producer is its caller.
+    expected = {
+        "release": "${{ inputs.repo }}",
+        "candidate": "${{ inputs.candidate-producer-repository-id != '' && inputs.repo || github.repository }}",
+    }
+    assert build_steps[naming]["env"]["REPOSITORY"] == expected[kind]
 
 
 @pytest.mark.parametrize(

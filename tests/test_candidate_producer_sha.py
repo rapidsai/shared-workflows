@@ -38,6 +38,11 @@ def test_named_producer_also_names_its_commit(workflow, steps, index):
         assert inputs["producer-repository"] == "rapidsai/ci-imgs"
         assert inputs["producer-sha"] == "${{ inputs.sha }}"
         return
+    if workflow.endswith("-build-release.yaml"):
+        # Release entrypoints always build a named producer; the gate step refuses a blank or malformed one.
+        assert inputs["producer-repository"] == "${{ inputs.repo }}"
+        assert inputs["producer-sha"] == "${{ env.RAPIDS_SHA }}"
+        return
     source = "inputs.sha || github.sha" if workflow == "custom-job-candidate.yaml" else "env.RAPIDS_SHA"
     # The two inputs are gated on the same condition, so they are supplied together or not at all.
     assert inputs["producer-repository"] == f"${{{{ {NAMED_PRODUCER} && inputs.repo || '' }}}}"

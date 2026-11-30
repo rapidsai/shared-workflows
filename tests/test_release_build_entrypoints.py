@@ -49,9 +49,21 @@ def test_entrypoint_is_one_build_job_over_an_input_matrix(family):
 TRAIN = "0123456789abcdef" * 4
 
 
-def run_gate(family, run_candidate, image_preflight, role, train=TRAIN):
+PRODUCER_ID = "90506918"
+REPOSITORY = "rapidsai/cudf"
+
+
+def run_gate(family, run_candidate, image_preflight, role, train=TRAIN, producer_id=PRODUCER_ID, repository=REPOSITORY):
     step = yaml.safe_load((WORKFLOWS / f"{family}-release.yaml").read_text())["jobs"]["build"]["steps"][2]
-    env = {**os.environ, "RUN_CANDIDATE": run_candidate, "IMAGE_PREFLIGHT": image_preflight, "CANDIDATE_ROLE": role, "TRAIN_SHA256": train}
+    env = {
+        **os.environ,
+        "RUN_CANDIDATE": run_candidate,
+        "IMAGE_PREFLIGHT": image_preflight,
+        "CANDIDATE_ROLE": role,
+        "TRAIN_SHA256": train,
+        "PRODUCER_REPOSITORY_ID": producer_id,
+        "REPOSITORY": repository,
+    }
     return subprocess.run(  # nosec B603 - checked-in step, test-controlled environment
         [shutil.which("bash"), "-c", step["run"]], env=env, capture_output=True, text=True, check=False
     )
@@ -73,6 +85,51 @@ def test_gate_requires_the_callers_train_digest(family):
         result = run_gate(family, "true", "false", "release-build", refused)
         assert result.returncode != 0, repr(refused)
         assert "64 lowercase hex characters" in result.stderr
+
+
+@pytest.mark.parametrize("family", FAMILIES)
+def test_gate_requires_a_named_producer(family):
+    # Every later step names the producer by repo and its ID alone, so the gate refuses a blank or malformed one
+    # rather than let a step fall back to release-tracking, the repository the job runs in.
+    step = yaml.safe_load((WORKFLOWS / f"{family}-release.yaml").read_text())["jobs"]["build"]["steps"][2]
+    assert step["env"]["PRODUCER_REPOSITORY_ID"] == "${{ inputs.candidate-producer-repository-id }}"
+    assert step["env"]["REPOSITORY"] == "${{ inputs.repo }}"
+    for refused in ("", "0", "012", "-1", "1e3", "90506918 ", "abc"):
+        result = run_gate(family, "true", "false", "release-build", producer_id=refused)
+        assert result.returncode != 0, repr(refused)
+        assert "numeric repository ID" in result.stderr
+    for refused in ("", "cudf", "rapidsai/cudf/x", "rapidsai/cu df", "rapidsai/cudf\n"):
+        result = run_gate(family, "true", "false", "release-build", repository=refused)
+        assert result.returncode != 0, repr(refused)
+        assert "owner/name" in result.stderr
+
+
+@pytest.mark.parametrize("family", FAMILIES)
+def test_the_gating_inputs_are_required(family):
+    inputs = yaml.safe_load((WORKFLOWS / f"{family}-release.yaml").read_text())[True]["workflow_call"]["inputs"]
+    for name in ("repo", "candidate-producer-repository-id", "candidate-role", "candidate-train-sha256"):
+        assert inputs[name]["required"] is True, name
+        assert "default" not in inputs[name], name
+
+
+@pytest.mark.parametrize("family", FAMILIES)
+def test_every_row_assumes_only_the_release_build_role(family):
+    text = (WORKFLOWS / f"{family}-release.yaml").read_text()
+    assert "gha-oidc-rc-producer" not in text
+    steps = yaml.safe_load(text)["jobs"]["build"]["steps"]
+    roles = [step["with"]["role-to-assume"] for step in steps if "/configure-aws-credentials@" in step.get("uses", "")]
+    assert roles
+    assert set(roles) == {"arn:aws:iam::279114543810:role/gha-oidc-rc-release-build"}
+
+
+@pytest.mark.parametrize("family", FAMILIES)
+def test_no_step_falls_back_to_the_calling_repository(family):
+    text = (WORKFLOWS / f"{family}-release.yaml").read_text().split("jobs:", 1)[1]
+    assert "github.repository" not in text
+    assert "candidate-producer-repository-id != ''" not in text
+    # The controller-bound context lookup and the opt-in image preflight could not run past the gate.
+    assert "release-candidate-context@" not in text
+    assert "preflight-json" not in text
 
 
 @pytest.mark.parametrize("family", FAMILIES)
