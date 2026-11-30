@@ -18,6 +18,12 @@ on:
           ghcr.io/rapidsai/release-candidates/<ci-conda|ci-wheel>@sha256:<digest>.
         required: true
         type: string
+      candidate-job:
+        description: >-
+          This job's key in the release file (project--job-name). Each catalog document records it with the row's
+          matrix, so release readiness can check that every planned row produced catalog entries.
+        required: true
+        type: string
       candidate-row-identity:
         description: >-
           The release file's static with: values for this job, as JSON, written by its generator. Dependency setup
@@ -364,6 +370,7 @@ jobs:
           source-artifact-name: ${{ steps.artifact-name.outputs.name }}
           candidate-train-sha256: ${{ inputs.candidate-train-sha256 }}
           upload-to-s3: 'true'
+          candidate-job: ${{ inputs.candidate-job }}
           candidate-matrix-arch: ${{ matrix.ARCH }}
           candidate-matrix-cuda-version: ${{ matrix.CUDA_VER }}
           candidate-matrix-python-version: ${{ matrix.PY_VER }}

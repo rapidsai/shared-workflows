@@ -287,3 +287,24 @@ def test_shared_checks_workflow_does_not_run_this_repositorys_own_test():
     runs = [step.get("run", "") for job in workflow["jobs"].values() for step in job.get("steps", [])]
     assert runs
     assert not [run for run in runs if "tests/candidate-workflow-contracts.sh" in run]
+
+
+@pytest.mark.parametrize("family", FAMILIES)
+def test_every_catalog_document_names_its_release_file_job(family):
+    # Readiness checks that each planned row (job, arch, CUDA, Python) produced catalog entries. Only the release
+    # file knows the job key, so it is a required input recorded with the row's matrix.
+    release = yaml.safe_load((WORKFLOWS / f"{family}-release.yaml").read_text())
+    job_input = release[True]["workflow_call"]["inputs"]["candidate-job"]
+    assert job_input["required"] is True
+    assert "default" not in job_input
+    catalogs = [
+        step
+        for step in release["jobs"]["build"]["steps"]
+        if "/release-catalog-dispatch@" in step.get("uses", "")
+    ]
+    assert catalogs
+    for step in catalogs:
+        assert step["with"]["candidate-job"] == "${{ inputs.candidate-job }}"
+        assert step["with"]["candidate-matrix-arch"] == "${{ matrix.ARCH }}"
+        assert step["with"]["candidate-matrix-cuda-version"] == "${{ matrix.CUDA_VER }}"
+        assert step["with"]["candidate-matrix-python-version"] == "${{ matrix.PY_VER }}"
