@@ -1,6 +1,5 @@
 # Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
-# The release-build entrypoint for rapidsai/ci-imgs' CI images. Hand-written: ci-imgs has no candidate workflow
-# here for ci/release_build_entrypoints.py to derive it from. Ported from the release 26.12 job that
+# The release-build entrypoint for rapidsai/ci-imgs' CI images. Ported from the release 26.12 job that
 # release-tracking carried inline (releases/26.12/handwritten/ci-imgs.yml), so that a release workflow calls it
 # like the other release-build entrypoints and the run page groups its matrix rows under one job.
 #

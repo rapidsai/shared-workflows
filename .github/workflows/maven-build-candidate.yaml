@@ -1,7 +1,6 @@
 # Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # A Maven release-candidate build: one row per conda-cpp-build matrix entry the caller's filter keeps, each running
 # the project's own Maven build script and cataloging its output as one Maven-repository archive of one release unit.
-# ci/release_build_entrypoints.py generates maven-build-release.yaml, the release file's entrypoint, from this file.
 on:
   workflow_call:
     inputs:
