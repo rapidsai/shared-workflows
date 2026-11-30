@@ -1,0 +1,107 @@
+# Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+name: Prepare a wheel build
+description: >-
+  Check out the source and set up the workspace for a wheel build. Shared by wheels-build-ci.yaml and
+  wheels-build-release.yaml; each workflow keeps its own credentials, policy and upload steps around it.
+
+inputs:
+  repo:
+    description: "Git repo to check out, in '{org}/{repo}' form."
+    required: true
+  sha:
+    description: "Full git commit SHA to check out."
+    required: true
+  branch:
+    description: "Git branch the run targets; organizes artifacts."
+    required: true
+  date:
+    description: "Date (YYYY-MM-DD) the run is for."
+    required: true
+  caller-cache:
+    description: "'true' to restore (and maybe save) the caller's cache paths, as the build policy decided."
+    required: true
+  cache-paths:
+    description: "Passed to setup-caller-cache."
+    required: true
+  cache-key-prefix:
+    description: "Passed to setup-caller-cache."
+    required: true
+  cache-key-files:
+    description: "Passed to setup-caller-cache."
+    required: true
+  cache-key-matrix-fields:
+    description: "Passed to setup-caller-cache."
+    required: true
+  cache-environment:
+    description: "Passed to setup-caller-cache."
+    required: true
+  cache-read-only:
+    description: "Passed to setup-caller-cache."
+    required: true
+  matrix:
+    description: "The row's matrix, as JSON."
+    required: true
+  extra-repo:
+    description: "Extra repository to clone into the project directory, or empty."
+    required: true
+  extra-repo-sha:
+    description: "Commit SHA in extra-repo to clone."
+    required: true
+  extra-repo-ssh-key:
+    description: "The deploy key for extra-repo (the secret's value; a composite action cannot read secrets)."
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: checkout code repo
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        repository: ${{ inputs.repo }}
+        ref: ${{ inputs.sha }}
+        fetch-depth: 0
+        persist-credentials: false
+    - name: Setup caller cache
+      if: ${{ inputs.caller-cache == 'true' }}
+      uses: rapidsai/shared-actions/setup-caller-cache@4c7d531fb2693a1d966eb99ddb9c3dc3aced1241
+      with:
+        cache-paths: ${{ inputs.cache-paths }}
+        cache-key-prefix: ${{ inputs.cache-key-prefix }}
+        cache-key-files: ${{ inputs.cache-key-files }}
+        cache-key-matrix-fields: ${{ inputs.cache-key-matrix-fields }}
+        cache-environment: ${{ inputs.cache-environment }}
+        cache-read-only: ${{ inputs.cache-read-only }}
+        matrix: ${{ inputs.matrix }}
+    - name: Standardize repository information
+      uses: rapidsai/shared-actions/rapids-github-info@4c7d531fb2693a1d966eb99ddb9c3dc3aced1241
+      with:
+        repo: ${{ inputs.repo }}
+        branch: ${{ inputs.branch }}
+        date: ${{ inputs.date }}
+        sha: ${{ inputs.sha }}
+    - name: Preprocess extra repos
+      id: preprocess-extras
+      if: ${{ inputs.extra-repo != '' }}
+      shell: bash
+      env:
+        EXTRA_REPO: ${{ inputs.extra-repo }}
+      run: |
+        EXTRA_REPO_PATH=$(echo "$EXTRA_REPO" | cut -d "/"  -f 2)
+        echo "EXTRA_REPO_PATH=${EXTRA_REPO_PATH}" >> "${GITHUB_OUTPUT}"
+    - name: checkout extra repos
+      if: ${{ inputs.extra-repo != '' }}
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        repository: ${{ inputs.extra-repo }}
+        ref: ${{ inputs.extra-repo-sha }}
+        path: "./${{ steps.preprocess-extras.outputs.EXTRA_REPO_PATH }}"
+        ssh-key: ${{ inputs.extra-repo-ssh-key }}
+        persist-credentials: false
+    - name: Setup proxy cache
+      uses: nv-gha-runners/setup-proxy-cache@eadc57871cde0c92a223d0f486ab669a2360f978
+      continue-on-error: true
+      with:
+        enable-apt: true
+        enable-conda: true
+        enable-pip: true
+        enable-pypi-anaconda: true

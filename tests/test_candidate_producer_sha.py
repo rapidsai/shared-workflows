@@ -53,7 +53,14 @@ def test_named_producer_also_names_its_commit(workflow, steps, index):
 def test_producer_commit_is_resolved_before_dependencies(workflow, steps, index):
     if workflow in ("custom-job-candidate.yaml", "ci-images-build-release.yaml"):
         pytest.skip("this entrypoint takes the producer commit from inputs.sha")
-    earlier = steps[:index]
+    earlier = []
+    for step in steps[:index]:
+        earlier.append(step)
+        # A local composite action's own steps run in place of the call.
+        local = str(step.get("uses", ""))
+        if local.startswith("$/.github/actions/"):
+            action = yaml.safe_load((ROOT / local.removeprefix("$/") / "action.yaml").read_text())
+            earlier.extend(action["runs"]["steps"])
     sets_sha = any(
         "RAPIDS_SHA=" in str(step.get("run", "")) or "/rapids-github-info@" in str(step.get("uses", ""))
         for step in earlier

@@ -31,7 +31,13 @@ def run(tmp_path, name, outputs, *, workflow=WORKFLOWS[0], default_directory="wh
     workspace = tmp_path / "workspace"
     workspace.mkdir(exist_ok=True)
     selected = step(workflow, name)
-    assert selected["env"]["BUILD_OUTPUTS"] == "${{ toJSON(steps.build-wheel.outputs) }}"
+    # The release entrypoint builds through the shared wheels-build-run action, which hands the script's outputs on as
+    # one JSON object; the candidate workflow still builds inline.
+    expected = {
+        "wheels-build-release.yaml": "${{ steps.build.outputs.build-outputs }}",
+        "wheels-build-candidate.yaml": "${{ toJSON(steps.build-wheel.outputs) }}",
+    }
+    assert selected["env"]["BUILD_OUTPUTS"] == expected[workflow.name]
     env = {
         "PATH": os.environ["PATH"],
         "GITHUB_WORKSPACE": str(workspace),

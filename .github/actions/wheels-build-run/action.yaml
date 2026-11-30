@@ -1,0 +1,132 @@
+# Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+name: Build a wheel
+description: >-
+  Run the project's wheel build script and name its output. Shared by wheels-build-ci.yaml and
+  wheels-build-release.yaml; each workflow keeps its own credentials, sccache gating and upload steps around it.
+
+inputs:
+  script:
+    description: "Shell code to source, e.g. 'ci/build_wheel.sh'."
+    required: true
+  build-type:
+    description: "BUILD_TYPE the build script sees."
+    required: true
+  gh-token:
+    description: "GitHub token for the rate-limit check and the build script (a composite action cannot read secrets)."
+    required: true
+  pretend-version:
+    description: "Version the build must produce (SETUPTOOLS_SCM_PRETEND_VERSION); empty leaves versioning to the script."
+    required: true
+  require-pretend-version:
+    description: "'true' fails the build when pretend-version is empty; a release build always pins its version."
+    required: true
+  name-package:
+    description: "'true' to compute the package name and output directory after the build."
+    required: true
+  package-name:
+    description: "Distribution name; empty uses the repository name."
+    required: true
+  package-type:
+    description: "One of: cpp, python."
+    required: true
+  pure-wheel:
+    description: "'true' if the wheel does not depend on OS, Python minor version or CPU architecture."
+    required: true
+  append-cuda-suffix:
+    description: "'true' to append the CUDA suffix to the wheel name."
+    required: true
+
+outputs:
+  build-outputs:
+    description: >-
+      Every output the build script reported (rapids-package-name, <package>_output_dir, ...), as one JSON object.
+      A composite action declares its outputs statically, so the script's dynamic ones travel together.
+    value: ${{ toJSON(steps.build-wheel.outputs) }}
+  package-name:
+    description: "RAPIDS_PACKAGE_NAME for the built wheels; empty unless name-package is 'true'."
+    value: ${{ steps.package-name.outputs.RAPIDS_PACKAGE_NAME }}
+  wheel-output-dir:
+    description: "RAPIDS_WHEEL_BLD_OUTPUT_DIR after the build; empty unless name-package is 'true'."
+    value: ${{ steps.package-name.outputs.WHEEL_OUTPUT_DIR }}
+
+runs:
+  using: composite
+  steps:
+    # Per the docs at https://docs.github.com/en/rest/rate-limit/rate-limit?apiVersion=2022-11-28#get-rate-limit-status-for-the-authenticated-user,
+    # checking '/rate_limit | jq .' should not itself count against any rate limits.
+    #
+    # gh CLI is pre-installed on Github-hosted runners, but may not be on self-hosted runners.
+    - name: Check GitHub API rate limits
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.gh-token }}
+      run: |
+        if ! type gh >/dev/null; then
+            echo "'gh' CLI is not installed... skipping rate-limits check"
+        else
+            gh api /rate_limit | jq .
+        fi
+    - name: Build and repair the wheel
+      id: build-wheel
+      # Use a shell that loads the rc file so that we get the compiler settings
+      shell: bash -leo pipefail {0}
+      env:
+        INPUTS_SCRIPT: ${{ inputs.script }}
+        BUILD_TYPE: ${{ inputs.build-type }}
+        GH_TOKEN: ${{ inputs.gh-token }}
+        PRETEND_VERSION: ${{ inputs.pretend-version }}
+        REQUIRE_PRETEND_VERSION: ${{ inputs.require-pretend-version }}
+      run: |
+        ulimit -n "$(ulimit -Hn)"
+        if [[ "${REQUIRE_PRETEND_VERSION}" != true && "${REQUIRE_PRETEND_VERSION}" != false ]]; then
+          echo "require-pretend-version must be 'true' or 'false', not '${REQUIRE_PRETEND_VERSION}'" >&2
+          exit 1
+        fi
+        if [[ "${REQUIRE_PRETEND_VERSION}" == true && -z "${PRETEND_VERSION}" ]]; then
+          echo "this build must pin its version, but no version was selected" >&2
+          exit 1
+        fi
+        if [[ -n "${PRETEND_VERSION}" ]]; then
+          export SETUPTOOLS_SCM_PRETEND_VERSION="${PRETEND_VERSION}"
+        fi
+        unset PRETEND_VERSION REQUIRE_PRETEND_VERSION
+        # shellcheck disable=SC1090
+        source "${INPUTS_SCRIPT}"
+
+        # Capture RAPIDS_PACKAGE_NAME if set by the build script
+        if [[ -n "${RAPIDS_PACKAGE_NAME:-}" ]]; then
+          echo "rapids-package-name=${RAPIDS_PACKAGE_NAME}" >> "${GITHUB_OUTPUT}"
+        fi
+    - name: Get package name
+      id: package-name
+      if: ${{ inputs.name-package == 'true' }}
+      shell: bash
+      env:
+        # Pass RAPIDS_PACKAGE_NAME from build-wheel step if available
+        RAPIDS_PACKAGE_NAME: ${{ steps.build-wheel.outputs.rapids-package-name }}
+        # We won't need any of these after we switch over to `rapids-package-name` everywhere
+        APPEND_CUDA_SUFFIX: ${{ inputs.append-cuda-suffix }}
+        PACKAGE_NAME: ${{ inputs.package-name }}
+        PACKAGE_TYPE: ${{ inputs.package-type }}
+        PURE_WHEEL: ${{ inputs.pure-wheel }}
+      run: |
+        if [ -z "${PACKAGE_NAME}" ]; then
+          PACKAGE_NAME="${RAPIDS_REPOSITORY#*/}"
+        fi
+        export "RAPIDS_PY_CUDA_SUFFIX=$(rapids-wheel-ctk-name-gen "${RAPIDS_CUDA_VERSION}")"
+        if [ "${APPEND_CUDA_SUFFIX}" = "true" ]; then
+          export "RAPIDS_PY_WHEEL_NAME=${PACKAGE_NAME}_${RAPIDS_PY_CUDA_SUFFIX}"
+        else
+          export "RAPIDS_PY_WHEEL_NAME=${PACKAGE_NAME}"
+        fi
+        if [ "${PURE_WHEEL}" = "true" ]; then
+          export "RAPIDS_PY_WHEEL_PURE=1"
+        fi
+
+        # Use RAPIDS_PACKAGE_NAME from build step if available, otherwise check environment, otherwise generate default
+        if [[ -n "${RAPIDS_PACKAGE_NAME:-}" ]]; then
+          echo "RAPIDS_PACKAGE_NAME=${RAPIDS_PACKAGE_NAME}" >> "${GITHUB_OUTPUT}"
+        else
+          echo "RAPIDS_PACKAGE_NAME=$(rapids-package-name "wheel_${PACKAGE_TYPE}")" >> "${GITHUB_OUTPUT}"
+        fi
+        echo "WHEEL_OUTPUT_DIR=${RAPIDS_WHEEL_BLD_OUTPUT_DIR}" >> "${GITHUB_OUTPUT}"

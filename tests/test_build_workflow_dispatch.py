@@ -364,6 +364,19 @@ def test_candidate_and_ci_authorities_are_separate(family):
 def test_source_scripts_keep_build_type_and_candidate_version(family):
     for mode in ("ci", "candidate"):
         workflow = load(f"{family}-{mode}")
+        if family == "wheels-build" and mode == "ci":
+            # wheels-build-ci builds through the shared wheels-build-run action; test_wheels_build_composite.py
+            # covers how that action sets BUILD_TYPE and the pretend version.
+            build = next(
+                step
+                for step in workflow["jobs"]["build"]["steps"]
+                if step.get("id") == "build"
+            )
+            assert build["uses"] == "$/.github/actions/wheels-build-run"
+            assert build["with"]["build-type"] == "${{ inputs.build_type }}"
+            assert build["with"]["pretend-version"] == ""
+            assert build["with"]["require-pretend-version"] == "false"
+            continue
         step_id = "python-build" if family == "conda-python-build" else "build-wheel"
         build = next(
             step

@@ -42,7 +42,12 @@ def test_entrypoint_is_one_build_job_over_an_input_matrix(family):
         "Evaluate the build policy for this release build",
         "Require a release-build candidate without image preflight",
     ]
-    assert build["steps"][3]["uses"].startswith("actions/checkout@")
+    # Then the source is checked out, inline or as the first step of the shared prepare action.
+    checkout = build["steps"][3]["uses"]
+    if checkout.startswith("$/.github/actions/"):
+        action = yaml.safe_load((ROOT / checkout.removeprefix("$/") / "action.yaml").read_text())
+        checkout = action["runs"]["steps"][0]["uses"]
+    assert checkout.startswith("actions/checkout@")
     assert "needs." not in (WORKFLOWS / f"{family}-release.yaml").read_text().split("jobs:", 1)[1]
 
 
