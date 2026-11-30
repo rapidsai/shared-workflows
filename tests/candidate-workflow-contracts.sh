@@ -45,6 +45,19 @@ for workflow in "${workflows[@]}"; do
   done < <(rg -n -F --no-heading "${expected_role}" "${path}" | cut -d: -f1)
 done
 
+# Every catalog dispatch records the numeric ID of the job that produced the
+# package, so a developer can fetch that exact log. Only the job context has it.
+# Cover every workflow that dispatches, not only the candidate producers above.
+while IFS= read -r path; do
+  workflow="$(basename "${path}")"
+  dispatch_count="$(rg -c 'uses: rapidsai/shared-actions/release-catalog-dispatch@' "${path}" || true)"
+  job_id_count="$(rg -c '^\s+candidate-job-id: \$\{\{ job\.check_run_id \}\}$' "${path}" || true)"
+  if [[ "${dispatch_count:-0}" != "${job_id_count:-0}" ]]; then
+    echo "${workflow} must pass job.check_run_id to every release-catalog-dispatch (${job_id_count:-0}/${dispatch_count:-0})" >&2
+    exit 1
+  fi
+done < <(rg -l 'uses: rapidsai/shared-actions/release-catalog-dispatch@' "${root}/.github/workflows" | sort)
+
 # Every producer-aware shared action must receive the producer identity, so a train-generated run
 # cannot fall back to the repository it happens to execute in.
 for workflow in "${workflows[@]}"; do

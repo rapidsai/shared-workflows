@@ -550,3 +550,4 @@ jobs:
           candidate-matrix-arch: ${{ matrix.ARCH }}
           candidate-matrix-cuda-version: ${{ matrix.CUDA_VER }}
           candidate-matrix-python-version: ${{ matrix.PY_VER }}
+          candidate-job-id: ${{ job.check_run_id }}

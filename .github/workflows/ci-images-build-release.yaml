@@ -363,4 +363,5 @@ jobs:
           candidate-matrix-arch: ${{ matrix.ARCH }}
           candidate-matrix-cuda-version: ${{ matrix.CUDA_VER }}
           candidate-matrix-python-version: ${{ matrix.PYTHON_VER }}
+          candidate-job-id: ${{ job.check_run_id }}
           upload-to-s3: 'true'
