@@ -290,6 +290,13 @@ jobs:
         with:
           log-file: "${{ env.RAPIDS_ARTIFACTS_DIR }}/sccache.log"
           request-timeout: ${{ inputs.sccache-dist-request-timeout }}
+      # Build scripts stop the sccache server when they finish, and its counters go with it; this records them
+      # first, for the check at the end of the job.
+      - name: Record this build's sccache counters
+        if: ${{ (env.RAPIDS_RELEASE_CANDIDATE_SCCACHE == 'true') && steps.row-reuse.outputs.reused != 'true' }}
+        uses: $/.github/actions/release-sccache-stats
+        with:
+          mode: install
       - name: Maven build
         if: ${{ steps.row-reuse.outputs.reused != 'true' }}
         run: |
@@ -360,3 +367,9 @@ jobs:
           candidate-matrix-arch: ${{ matrix.ARCH }}
           candidate-matrix-cuda-version: ${{ matrix.CUDA_VER }}
           candidate-matrix-python-version: ${{ matrix.PY_VER }}
+      # Last, so the row's outputs are uploaded and cataloged first and a failure here loses no work.
+      - name: Fail on sccache cache errors in this build
+        if: ${{ (env.RAPIDS_RELEASE_CANDIDATE_SCCACHE == 'true') && steps.row-reuse.outputs.reused != 'true' }}
+        uses: $/.github/actions/release-sccache-stats
+        with:
+          mode: check
