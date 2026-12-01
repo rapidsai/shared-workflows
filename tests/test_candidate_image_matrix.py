@@ -24,7 +24,7 @@ assert spec is not None and spec.loader is not None
 MATRIX_HELPER = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(MATRIX_HELPER)
 
-SHARED_ACTIONS_SHA = "b314d11a328eb1690ddca2a5da803e4f6695c82e"
+SHARED_ACTIONS_SHA = "875ca3bf2524a5cd46c96a9995c2cc9b491805cd"
 SHARED_ACTIONS_ROOT = os.environ.get("SHARED_ACTIONS_IMAGE_INPUT_CHECKOUT")
 
 
