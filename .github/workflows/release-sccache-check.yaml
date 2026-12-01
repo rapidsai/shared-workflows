@@ -83,7 +83,7 @@ jobs:
           role-to-assume: arn:aws:iam::279114543810:role/gha-oidc-rc-release-build
       - name: Setup sccache-dist
         if: ${{ inputs.sccache == 'true' }}
-        uses: rapidsai/shared-actions/setup-sccache-dist@875ca3bf2524a5cd46c96a9995c2cc9b491805cd
+        uses: rapidsai/shared-actions/setup-sccache-dist@7bf7825fafaffca7b5d50d40ee49c13ed29a52ea
         with:
           # A release build waits up to two hours for a distributed compile; the check fails in minutes instead.
           max-retries: 2
