@@ -20,9 +20,9 @@ on:
         default: |
           to_entries |
           map(
-            select(.key | endswith("_any_changed")) |
+            select(.key | endswith("_any_modified")) |
             {
-              "key": (.key | rtrimstr("_any_changed")),
+              "key": (.key | rtrimstr("_any_modified")),
               "value": .value,
             }
           ) |
