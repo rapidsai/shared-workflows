@@ -18,7 +18,10 @@
 # records it under the identity <YY.MM>-cuda<major> with platform linux/amd64+linux/arm64. The train approves that
 # index digest; promotion copies it by digest.
 #
-# Not here: per-row reuse of images from an earlier run (ci-images has it; docker's rows always build).
+# Not here yet: per-row reuse of images from an earlier run (ci-images has it). shared-actions at 7bf7825 gives a row a
+# reuse key only if it runs in a digest-pinned CI image or is a ci-imgs image row; a docker row is neither, so it would
+# never be keyed. Reuse also needs the index job to learn a reused arch image's digest, which only a build row's
+# uploaded record gives it today. Docker's rows always build. The layer cache below is what speeds a re-run up.
 on:
   workflow_call:
     inputs:
@@ -142,13 +145,11 @@ jobs:
         run: |
           candidate_docker_config=$(mktemp -d "${RUNNER_TEMP}/candidate-docker-config.XXXXXX")
           echo "DOCKER_CONFIG=${candidate_docker_config}" >> "${GITHUB_ENV}"
-      - name: Install isolated Conda indexer
-        # The private channel is indexed with this, and the helper reads versions.yaml with this PyYAML.
-        run: |
-          set -euo pipefail
-          python3 -m venv "${RUNNER_TEMP}/container-tools"
-          "${RUNNER_TEMP}/container-tools/bin/python" -m pip install --quiet conda-index==0.13.0 PyYAML==6.0.3
-          echo "${RUNNER_TEMP}/container-tools/bin" >> "${GITHUB_PATH}"
+      - name: Install isolated rattler-index
+        # The dependency action indexes the private channel it prepares (through a `conda index` shim for
+        # rattler-index), the helper indexes it again after adding the `rapids` metapackage, and the helper reads
+        # versions.yaml with the PyYAML installed here.
+        run: shared-workflows/ci/docker-images/install-rattler-index.sh
       - uses: aws-actions/configure-aws-credentials@517a711dbcd0e402f90c77e7e2f81e849156e31d # v6.2.2
         with:
           aws-region: us-east-2
@@ -220,6 +221,7 @@ jobs:
           fi
           {
             echo "image=ghcr.io/rapidsai/release-candidates/${KIND}:${tag}"
+            echo "cache=ghcr.io/rapidsai/release-candidates/buildcache:${KIND}-cuda${CUDA_TAG}-${ARCH}"
             echo "build=${build}"
           } >> "${GITHUB_OUTPUT}"
       - name: Stage the candidate build context
@@ -274,6 +276,11 @@ jobs:
           pull: true
           push: false
           build-args: ${{ steps.args.outputs.DOCKER_BUILD_ARGS }}
+          # The layer cache is private and per kind, CUDA major and architecture. Every layer is keyed by its content,
+          # including the mounted channel and the staged context, so another train's cache can only hit layers whose
+          # inputs are identical. Release runs are the only writers.
+          cache-from: type=registry,ref=${{ steps.ghcr.outputs.cache }}
+          cache-to: type=registry,ref=${{ steps.ghcr.outputs.cache }},mode=max,oci-mediatypes=true,image-manifest=true
           # No `tags`: buildx pushes a registry export to every tag (ci-imgs release run 45474940796 tried docker.io).
           # The only export is the private GHCR image; S3 keeps a record of it, not an archive.
           outputs: |

@@ -287,11 +287,12 @@ def name_image(tmp_path, **overrides):
     return run_step("build", "ghcr", tmp_path, env)
 
 
-def test_the_image_name_is_private_and_bound_to_the_train_and_row(tmp_path):
+def test_image_and_cache_names_are_private_and_bound_to_the_train_and_row(tmp_path):
     result, out = name_image(tmp_path)
     assert result.returncode == 0, result.stderr
     assert out == {
         "image": f"ghcr.io/rapidsai/release-candidates/base:{TRAIN}-26.12-cuda12-amd64",
+        "cache": "ghcr.io/rapidsai/release-candidates/buildcache:base-cuda12-amd64",
         "build": "26.12-cuda12-amd64",
     }
     (tmp_path / "n").mkdir()
@@ -321,8 +322,6 @@ def test_unexpected_names_fail_without_output(tmp_path, overrides):
 def test_the_build_writes_only_the_private_ghcr_image_and_never_a_docker_hub_tag():
     _, build = step("build", "build")
     assert "tags" not in build["with"]
-    # No layer cache this version: nothing candidate-built is written to a shared cache ref.
-    assert "cache-from" not in build["with"] and "cache-to" not in build["with"]
     assert build["with"]["push"] is False
     outputs = [line.strip() for line in build["with"]["outputs"].strip().splitlines()]
     assert outputs == ["type=registry,name=${{ steps.ghcr.outputs.image }},oci-mediatypes=true"]
@@ -751,6 +750,124 @@ def test_the_index_job_reads_only_this_variants_records_and_publishes_its_own_ca
     assert config["release_catalog_key"] == "container:rapids-docker"
     assert config["artifacts"] == [{"path": "*.oci-index.json", "package_identity_file": "package-identity.json"}]
     assert dispatch["with"]["source-artifact-name"] == ("docker-index-${{ matrix.KIND }}-cuda${{ matrix.CUDA_TAG }}")
+
+
+def test_the_layer_cache_lives_in_private_ghcr_and_is_keyed_by_variant_not_train():
+    _, build = step("build", "build")
+    assert build["with"]["cache-to"] == (
+        "type=registry,ref=${{ steps.ghcr.outputs.cache }},mode=max,oci-mediatypes=true,image-manifest=true"
+    )
+    # Only the private cache: docker has no public cache ref the candidate build may trust.
+    assert build["with"]["cache-from"].strip() == "type=registry,ref=${{ steps.ghcr.outputs.cache }}"
+    assert "docker.io" not in json.dumps(build["with"])
+    # Layers are keyed by content (the mounted channel and the staged context are part of each layer's key), so one
+    # cache per variant and architecture can be shared across trains.
+    result_name = "buildcache:"
+    assert result_name in step("build", "ghcr")[1]["run"]
+
+
+def test_the_cache_name_is_per_kind_cuda_and_arch_in_the_candidate_namespace(tmp_path):
+    result, out = name_image(tmp_path, KIND="notebooks", CUDA_TAG="13", ARCH="arm64")
+    assert result.returncode == 0, result.stderr
+    assert out["cache"] == "ghcr.io/rapidsai/release-candidates/buildcache:notebooks-cuda13-arm64"
+
+
+# ------------------------------------------------------------------------------------- the isolated indexer
+
+
+def run_script(script, tmp_path, env, args=()):
+    return subprocess.run(  # noqa: S603 # nosec B603
+        ["/bin/bash", str(script), *args],
+        env={**os.environ, **env},
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+def fake(tmp_path, name, body):
+    path = tmp_path / "bin" / name
+    path.parent.mkdir(exist_ok=True)
+    path.write_text("#!/bin/bash\n" + body)
+    path.chmod(0o755)
+    return path.parent
+
+
+def test_the_indexer_is_rattler_index_not_conda_index():
+    text = (HELPERS / "candidate_containers.py").read_text()
+    assert '"rattler-index", "fs"' in text
+    assert "conda_index" not in text
+    workflow = WORKFLOW.read_text()
+    assert "conda-index" not in workflow
+    _, install = step("build", "Install isolated rattler-index")
+    assert install["run"].strip().endswith("shared-workflows/ci/docker-images/install-rattler-index.sh")
+    # Installed before the dependency action, which indexes the channel it prepares.
+    assert (
+        step("build", "Install isolated rattler-index")[0] < step("build", "Prepare frozen candidate build inputs")[0]
+    )
+
+
+@pytest.mark.parametrize("arguments", [["index", "--threads", "1", "CHANNEL"]])
+def test_the_conda_shim_indexes_with_rattler_index_one_package_at_a_time(tmp_path, arguments):
+    channel = tmp_path / "channel"
+    channel.mkdir()
+    bin_dir = fake(tmp_path, "rattler-index", 'printf "%s\\n" "$*" > "$RATTLER_ARGS"')
+    arguments = [str(channel) if a == "CHANNEL" else a for a in arguments]
+    env = {"PATH": f"{bin_dir}:{os.environ['PATH']}", "RATTLER_ARGS": str(tmp_path / "args")}
+    result = run_script(HELPERS / "conda-index-shim.sh", tmp_path, env, arguments)
+    assert result.returncode == 0, result.stderr
+    assert (tmp_path / "args").read_text().split() == ["fs", "--max-parallel", "1", str(channel)]
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        [],
+        ["install", "numpy"],
+        ["index"],
+        ["index", "--threads", "8", "x"],
+        ["index", "--threads", "1"],
+        ["index", "--force", "x"],
+    ],
+)
+def test_the_conda_shim_refuses_everything_but_the_one_call_the_dependency_action_makes(tmp_path, arguments):
+    bin_dir = fake(tmp_path, "rattler-index", 'echo ran > "$RATTLER_ARGS"')
+    env = {"PATH": f"{bin_dir}:{os.environ['PATH']}", "RATTLER_ARGS": str(tmp_path / "args")}
+    result = run_script(HELPERS / "conda-index-shim.sh", tmp_path, env, arguments)
+    assert result.returncode != 0
+    assert not (tmp_path / "args").exists()
+
+
+def test_a_download_that_is_not_the_pinned_micromamba_is_refused_before_anything_is_installed(tmp_path):
+    bin_dir = fake(
+        tmp_path,
+        "curl",
+        'out=""; while [[ $# -gt 0 ]]; do [[ $1 == --output ]] && out=$2; shift; done; echo tampered > "$out"',
+    )
+    fake(tmp_path, "uname", "echo x86_64")
+    github_path = tmp_path / "github-path"
+    env = {"PATH": f"{bin_dir}:{os.environ['PATH']}", "RUNNER_TEMP": str(tmp_path), "GITHUB_PATH": str(github_path)}
+    result = run_script(HELPERS / "install-rattler-index.sh", tmp_path, env)
+    assert result.returncode != 0
+    assert "sha256" in result.stderr or "checksum" in result.stderr
+    assert not github_path.exists()
+
+
+def test_an_unsupported_architecture_is_refused(tmp_path):
+    bin_dir = fake(tmp_path, "uname", "echo riscv64")
+    github_path = tmp_path / "github-path"
+    env = {"PATH": f"{bin_dir}:{os.environ['PATH']}", "RUNNER_TEMP": str(tmp_path), "GITHUB_PATH": str(github_path)}
+    result = run_script(HELPERS / "install-rattler-index.sh", tmp_path, env)
+    assert result.returncode != 0
+    assert not github_path.exists()
+
+
+def test_the_installer_pins_micromamba_by_checksum_and_rattler_index_by_version():
+    text = (HELPERS / "install-rattler-index.sh").read_text()
+    assert "701f39c06f8e6a670a0e186c8479b9e5c0502a2f0cda6cef65d83bdd2875e8bd" in text
+    assert "3bb56786e21b9b24024f599fe9185b4a59dc3f9f59937a42311ee583adbbb23c" in text
+    assert "rattler-index=0.34.12" in text and "--override-channels" in text
 
 
 # ------------------------------------------------------------------------------------------ the helper module
