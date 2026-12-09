@@ -191,7 +191,7 @@ jobs:
             exit 1
           fi
       - name: Prepare frozen candidate build inputs
-        uses: rapidsai/shared-actions/release-candidate-dependencies@026ed46f5f881e8075be554df66a9b5d3041d5d9
+        uses: rapidsai/shared-actions/release-candidate-dependencies@026ed46f5f881e8075be554df66a9b5d3041d5d9 # claude/docker-row-reuse
         env:
           RELEASE_CANDIDATE_SHARED_ACTIONS_REPOSITORY: rapidsai/shared-actions
           RELEASE_CANDIDATE_SHARED_ACTIONS_REVISION: '026ed46f5f881e8075be554df66a9b5d3041d5d9'
@@ -383,7 +383,7 @@ jobs:
           role-to-assume: arn:aws:iam::279114543810:role/gha-oidc-rc-release-build
       - name: Publish run-bound private image catalog
         if: ${{ steps.row-reuse.outputs.reused != 'true' }}
-        uses: rapidsai/shared-actions/release-catalog-dispatch@026ed46f5f881e8075be554df66a9b5d3041d5d9
+        uses: rapidsai/shared-actions/release-catalog-dispatch@026ed46f5f881e8075be554df66a9b5d3041d5d9 # claude/docker-row-reuse
         with:
           producer-repository: rapidsai/docker
           config: >-
@@ -621,7 +621,7 @@ jobs:
           role-duration-seconds: 3600
           role-to-assume: arn:aws:iam::279114543810:role/gha-oidc-rc-release-build
       - name: Publish run-bound private index catalog
-        uses: rapidsai/shared-actions/release-catalog-dispatch@026ed46f5f881e8075be554df66a9b5d3041d5d9
+        uses: rapidsai/shared-actions/release-catalog-dispatch@026ed46f5f881e8075be554df66a9b5d3041d5d9 # claude/docker-row-reuse
         with:
           producer-repository: rapidsai/docker
           config: >-

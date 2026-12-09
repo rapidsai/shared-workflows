@@ -119,6 +119,13 @@ def test_every_shared_actions_step_uses_the_revision_that_keys_docker_rows():
     assert shas == {REUSE_ACTIONS_SHA}
 
 
+def test_every_shared_actions_pin_names_its_readable_ref_in_a_comment():
+    text = WORKFLOW.read_text()
+    pins = re.findall(r"uses: rapidsai/shared-actions/\S+@[0-9a-f]{40}.*", text)
+    assert len(pins) == 3
+    assert all(pin.endswith(" # claude/docker-row-reuse") for pin in pins), pins
+
+
 def test_every_checkout_that_names_a_ref_names_a_commit_the_caller_pinned():
     refs = {}
     for job_name, s in all_steps():
