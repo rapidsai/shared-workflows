@@ -128,6 +128,11 @@ on:
           Restore caller cache paths without saving them at job completion. Use this for
           short-lived refs that should consume a cache maintained by a trusted ref.
     secrets:
+      CODECOV_TOKEN:
+        description: |
+          Codecov upload token, used when 'inputs.run_codecov' is true.
+          Callers that do not use 'secrets: inherit' must pass it explicitly.
+        required: false
       script-env-secret-1-key:
         description: |
           Name of an environment variable in the environment where 'inputs.script' is run.
