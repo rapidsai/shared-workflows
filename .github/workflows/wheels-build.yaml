@@ -201,6 +201,7 @@ jobs:
       matrix: ${{ fromJSON(needs.compute-matrix.outputs.matrix) }}
     runs-on: "linux-${{ matrix.ARCH }}-${{ inputs.node_type }}"
     env:
+      GH_TOKEN: ${{ github.token }}
       RAPIDS_ARTIFACTS_DIR: ${{ github.workspace }}/artifacts
     container:
       image: "rapidsai/ci-wheel:27.02-cuda${{ matrix.CUDA_VER }}-${{ matrix.LINUX_VER }}-py${{ matrix.PY_VER }}"
@@ -222,6 +223,10 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      # Dependency clones launched by build tooling need credentials outside the checkout.
+      # The CI image already includes gh; use the automatic job token by default.
+      - name: Configure GitHub Git authentication
+        run: gh auth setup-git --hostname github.com
       - name: Setup caller cache
         if: inputs.cache-paths != '' || inputs.cache-key-prefix != '' || inputs.cache-key-files != '' || inputs.cache-environment != ''
         uses: rapidsai/shared-actions/setup-caller-cache@main
