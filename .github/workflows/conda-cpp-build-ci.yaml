@@ -186,7 +186,7 @@ jobs:
           persist-credentials: false
       - name: Setup caller cache
         if: ${{ needs.policy.outputs.caller-cache == 'true' }}
-        uses: rapidsai/shared-actions/setup-caller-cache@7bf7825fafaffca7b5d50d40ee49c13ed29a52ea
+        uses: rapidsai/shared-actions/setup-caller-cache@026ed46f5f881e8075be554df66a9b5d3041d5d9
         with:
           cache-paths: ${{ inputs.cache-paths }}
           cache-key-prefix: ${{ inputs.cache-key-prefix }}
@@ -221,7 +221,7 @@ jobs:
       # and the checkout step would destroy it.
       - name: Setup sccache-dist
         if: ${{ needs.policy.outputs.allow-general-ci == 'true' }}
-        uses: rapidsai/shared-actions/setup-sccache-dist@7bf7825fafaffca7b5d50d40ee49c13ed29a52ea
+        uses: rapidsai/shared-actions/setup-sccache-dist@026ed46f5f881e8075be554df66a9b5d3041d5d9
         env:
           AWS_REGION: "${{env.AWS_REGION}}"
           AWS_ACCESS_KEY_ID: "${{env.AWS_ACCESS_KEY_ID}}"
