@@ -263,7 +263,7 @@ jobs:
             exit 1
           fi
       - name: Prepare candidate dependencies and build policy
-        uses: rapidsai/shared-actions/release-candidate-dependencies@b314d11a328eb1690ddca2a5da803e4f6695c82e
+        uses: rapidsai/shared-actions/release-candidate-dependencies@026ed46f5f881e8075be554df66a9b5d3041d5d9
         with:
           row-entrypoint: maven-build-release
           row-identity: ${{ inputs.candidate-row-identity }}
@@ -282,7 +282,7 @@ jobs:
         run: candidate-row-reuse
       - name: Serve the script's same-run Maven downloads from the local Maven repository
         if: ${{ (inputs.maven-downloads != '') && steps.row-reuse.outputs.reused != 'true' }}
-        uses: rapidsai/shared-actions/release-candidate-maven@b314d11a328eb1690ddca2a5da803e4f6695c82e
+        uses: rapidsai/shared-actions/release-candidate-maven@026ed46f5f881e8075be554df66a9b5d3041d5d9
         with:
           operation: install-download-shim
           downloads: ${{ inputs.maven-downloads }}
@@ -292,7 +292,7 @@ jobs:
       # without the token the build's sccache client cannot authenticate.
       - name: Setup sccache-dist
         if: ${{ (env.RAPIDS_RELEASE_CANDIDATE_SCCACHE == 'true') && steps.row-reuse.outputs.reused != 'true' }}
-        uses: rapidsai/shared-actions/setup-sccache-dist@b314d11a328eb1690ddca2a5da803e4f6695c82e
+        uses: rapidsai/shared-actions/setup-sccache-dist@026ed46f5f881e8075be554df66a9b5d3041d5d9
         with:
           log-file: "${{ env.RAPIDS_ARTIFACTS_DIR }}/sccache.log"
           request-timeout: ${{ inputs.sccache-dist-request-timeout }}
@@ -336,7 +336,7 @@ jobs:
       - name: Package the Maven build for the release catalog
         if: ${{ steps.row-reuse.outputs.reused != 'true' }}
         id: package
-        uses: rapidsai/shared-actions/release-candidate-maven@b314d11a328eb1690ddca2a5da803e4f6695c82e
+        uses: rapidsai/shared-actions/release-candidate-maven@026ed46f5f881e8075be554df66a9b5d3041d5d9
         with:
           operation: package
           package: ${{ inputs.maven-package }}
@@ -363,7 +363,7 @@ jobs:
           role-to-assume: arn:aws:iam::279114543810:role/gha-oidc-rc-release-build
       - name: Create Maven release catalog companion
         if: ${{ steps.row-reuse.outputs.reused != 'true' }}
-        uses: rapidsai/shared-actions/release-catalog-dispatch@b314d11a328eb1690ddca2a5da803e4f6695c82e
+        uses: rapidsai/shared-actions/release-catalog-dispatch@026ed46f5f881e8075be554df66a9b5d3041d5d9
         with:
           producer-repository: ${{ inputs.repo }}
           config: ${{ steps.package.outputs.config }}
