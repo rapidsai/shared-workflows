@@ -1,0 +1,1020 @@
+# Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+"""rapidsai/docker's base and notebooks images build from the frozen train and publish as one OCI index per variant.
+
+Each row builds one architecture on a native runner, FROM the private candidate conda channel, and pushes the image to
+private GHCR by digest. The `index` job runs only when both architectures of a variant succeeded, assembles one OCI
+index from exactly those two manifests, reads it back by digest and records it. Build names are the ones the train
+freeze emits: `<YY.MM>-cuda<major>[-<arch>]`, with the index identity `linux/amd64+linux/arm64`.
+"""
+
+import hashlib
+import importlib.util
+import json
+import os
+import re
+import stat
+import subprocess  # nosec B404
+import sys
+from pathlib import Path
+
+import pytest
+import yaml
+
+ROOT = Path(__file__).resolve().parents[1]
+WORKFLOW = ROOT / ".github/workflows/docker-images-build-release.yaml"
+HELPERS = ROOT / "ci/docker-images"
+TRAIN = "a" * 64
+SOURCE = "b" * 40
+VERSION = "26.12"
+SHA40 = re.compile(r"^[0-9a-f]{40}$")
+
+
+def load(name, path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+candidate = load("candidate_containers", HELPERS / "candidate_containers.py")
+verifier = load("verify_candidate_environment", HELPERS / "verify-candidate-environment.py")
+
+
+def document():
+    return yaml.safe_load(WORKFLOW.read_text())
+
+
+def job(name):
+    return document()["jobs"][name]
+
+
+def step(job_name, name):
+    steps = job(job_name)["steps"]
+    matches = [s for s in steps if s.get("name") == name or s.get("id") == name]
+    assert len(matches) == 1, name
+    return steps.index(matches[0]), matches[0]
+
+
+def all_steps():
+    for job_name, body in document()["jobs"].items():
+        for item in body["steps"]:
+            yield job_name, item
+
+
+def run_step(job_name, name, tmp_path, env, cwd=None):
+    """Run one checked-in workflow step with bash, as the runner does, with a test-controlled environment."""
+    _, definition = step(job_name, name)
+    workspace = tmp_path / "workspace"
+    workspace.mkdir(exist_ok=True)
+    if not (workspace / "shared-workflows").exists():
+        (workspace / "shared-workflows").symlink_to(ROOT)
+    output = tmp_path / "github-output"
+    base = {
+        **os.environ,
+        **{key: str(value) for key, value in definition.get("env", {}).items() if "${{" not in str(value)},
+        "GITHUB_OUTPUT": str(output),
+        "GITHUB_WORKSPACE": str(workspace),
+        "RUNNER_TEMP": str(tmp_path),
+    }
+    base.update(env)
+    result = subprocess.run(  # noqa: S603 # nosec B603
+        ["/bin/bash", "-e", "-c", definition["run"]],
+        env=base,
+        cwd=cwd or workspace,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    lines = output.read_text().splitlines() if output.exists() else []
+    return result, dict(line.split("=", 1) for line in lines)
+
+
+# ---------------------------------------------------------------------------------------------- structure
+
+
+def test_every_action_is_pinned_by_full_commit_sha_never_a_tag():
+    uses = [s["uses"] for _, s in all_steps() if "uses" in s]
+    assert uses
+    for reference in uses:
+        assert not reference.startswith("./"), reference
+        assert SHA40.match(reference.rsplit("@", 1)[1]), reference
+
+
+def test_the_shared_actions_revision_env_names_the_sha_the_action_is_pinned_to():
+    for _, s in all_steps():
+        if str(s.get("uses", "")).startswith("rapidsai/shared-actions/release-candidate-dependencies@"):
+            assert s["env"]["RELEASE_CANDIDATE_SHARED_ACTIONS_REVISION"] == s["uses"].rsplit("@", 1)[1]
+            assert s["env"]["RELEASE_CANDIDATE_SHARED_ACTIONS_REPOSITORY"] == "rapidsai/shared-actions"
+
+
+def test_every_checkout_that_names_a_ref_names_a_commit_the_caller_pinned():
+    refs = {}
+    for job_name, s in all_steps():
+        if str(s.get("uses", "")).startswith("actions/checkout@"):
+            assert s["with"]["persist-credentials"] is False
+            refs.setdefault(job_name, []).append((s["with"].get("repository"), s["with"].get("ref")))
+    for job_name in ("build", "index"):
+        assert ("rapidsai/docker", "${{ inputs.sha }}") in refs[job_name]
+        assert ("${{ job.workflow_repository }}", "${{ job.workflow_sha }}") in refs[job_name]
+
+
+def test_jobs_are_plan_then_per_arch_build_then_index():
+    assert list(document()["jobs"]) == ["plan", "build", "index"]
+    assert document()["permissions"] == {}
+
+
+def test_the_index_runs_only_after_both_architectures_of_every_variant_succeeded():
+    index = job("index")
+    assert sorted(index["needs"]) == ["build", "plan"]
+    # No condition may let the index run after a failed, skipped or cancelled build row.
+    assert "if" not in index
+    text = WORKFLOW.read_text()
+    for forbidden in ("always()", "failure()", "cancelled()", "continue-on-error", "!cancelled"):
+        assert forbidden not in text, forbidden
+    # One index row per variant; each row's records come only from that variant's two build artifacts.
+    assert index["strategy"]["matrix"] == "${{ fromJSON(needs.plan.outputs.index-matrix) }}"
+    assert index["strategy"]["fail-fast"] is False
+
+
+def test_only_build_and_index_may_write_packages_and_the_plan_job_gets_no_token_scope():
+    assert job("plan")["permissions"] == {"contents": "read"}
+    for name in ("build", "index"):
+        assert job(name)["permissions"] == {"contents": "read", "id-token": "write", "packages": "write"}
+
+
+def test_build_rows_run_natively_per_architecture_over_the_callers_matrix():
+    build = job("build")
+    assert build["strategy"]["matrix"] == "${{ fromJSON(inputs.candidate-matrix) }}"
+    assert build["runs-on"] == "linux-${{ matrix.ARCH }}-cpu4"
+
+
+def test_the_caller_must_supply_the_frozen_identity_and_no_input_has_a_default():
+    inputs = document()[True]["workflow_call"]["inputs"]
+    assert set(inputs) == {"candidate-matrix", "sha", "candidate-train-sha256", "rapids-version", "build-datetime"}
+    for name, spec in inputs.items():
+        assert spec["required"] is True, name
+        assert "default" not in spec, name
+
+
+@pytest.mark.parametrize("job_name", ["plan", "build", "index"])
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"CALLER": "someone/else"},
+        {"CALLER": "rapidsai/release-tracking-fork"},
+        {"SOURCE_SHA": "main"},
+        {"SOURCE_SHA": "B" * 40},
+        {"SOURCE_SHA": SOURCE[:39]},
+        {"TRAIN_SHA256": "abc"},
+        {"RAPIDS_VERSION_MAJOR_MINOR": "26.12.01"},
+        {"RAPIDS_VERSION_MAJOR_MINOR": ""},
+        {"BUILD_DATETIME": "20261208"},
+        {"BUILD_DATETIME": ""},
+    ],
+)
+def test_unfrozen_or_unpinned_caller_inputs_are_refused(tmp_path, job_name, overrides):
+    env = {
+        "CALLER": "rapidsai/release-tracking",
+        "SOURCE_SHA": SOURCE,
+        "TRAIN_SHA256": TRAIN,
+        "RAPIDS_VERSION_MAJOR_MINOR": VERSION,
+        "BUILD_DATETIME": "261208000000",
+    }
+    ok, _ = run_step(job_name, "Check the caller's inputs", tmp_path, env)
+    assert ok.returncode == 0, ok.stderr
+    result, _ = run_step(job_name, "Check the caller's inputs", tmp_path, {**env, **overrides})
+    assert result.returncode != 0
+
+
+# ------------------------------------------------------------------------------------------- the train check
+
+
+def make_train(**changes):
+    train = {
+        "source_revisions": {"docker": SOURCE, "integration": "c" * 40},
+        "release_units": [{"id": "container:rapids-docker", "source_revision": SOURCE}],
+        "version_contract": {"package_versions": {"container": VERSION, "conda": "26.12.00"}},
+        "build_implementation_revisions": {"gha-tools": "d" * 40},
+        "rapids_metadata_revision": "e" * 40,
+    }
+    train.update(changes)
+    return train
+
+
+def stored(train):
+    body = json.dumps(train, sort_keys=True, separators=(",", ":"))
+    digest = hashlib.sha256(body.encode()).hexdigest()
+    return {**train, "train_sha256": digest}, digest
+
+
+def check_train(tmp_path, train, digest=None, source=SOURCE, version=VERSION):
+    document_, actual = stored(train)
+    fake = tmp_path / "bin" / "aws"
+    fake.parent.mkdir(exist_ok=True)
+    (tmp_path / "train-fixture.json").write_text(json.dumps(document_))
+    fake.write_text('#!/bin/bash\nprintf "%s\\n" "$*" > "$AWS_ARGS"\ncp "$TRAIN_FIXTURE" "$4"\n')
+    fake.chmod(fake.stat().st_mode | stat.S_IXUSR)
+    out = tmp_path / "train.json"
+    env = {
+        **os.environ,
+        "PATH": f"{fake.parent}:{os.environ['PATH']}",
+        "AWS_ARGS": str(tmp_path / "aws-args"),
+        "TRAIN_FIXTURE": str(tmp_path / "train-fixture.json"),
+        "TRAIN_SHA256": digest or actual,
+        "SOURCE_SHA": source,
+        "RAPIDS_VERSION_MAJOR_MINOR": version,
+        "TRAIN_FILE": str(out),
+    }
+    result = subprocess.run(  # noqa: S603 # nosec B603
+        ["/bin/bash", str(HELPERS / "check-train.sh")], env=env, capture_output=True, text=True, check=False
+    )
+    return result, out
+
+
+def test_a_train_that_names_this_docker_commit_and_version_is_accepted_and_read_from_its_digest_key(tmp_path):
+    result, out = check_train(tmp_path, make_train())
+    assert result.returncode == 0, result.stderr
+    assert json.loads(out.read_text())["source_revisions"]["docker"] == SOURCE
+    assert (tmp_path / "aws-args").read_text().split()[:3] == [
+        "s3",
+        "cp",
+        f"s3://rapids-release-candidates/train-state/{stored(make_train())[1]}/release-train.json",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("label", "changes", "kwargs"),
+    [
+        ("another docker commit", {"source_revisions": {"docker": "f" * 40, "integration": "c" * 40}}, {}),
+        ("no docker source", {"source_revisions": {"integration": "c" * 40}}, {}),
+        ("no integration source", {"source_revisions": {"docker": SOURCE}}, {}),
+        ("unpinned integration source", {"source_revisions": {"docker": SOURCE, "integration": "main"}}, {}),
+        ("no rapids-docker unit", {"release_units": [{"id": "container:ci-images", "source_revision": SOURCE}]}, {}),
+        (
+            "unit from another commit",
+            {"release_units": [{"id": "container:rapids-docker", "source_revision": "f" * 40}]},
+            {},
+        ),
+        (
+            "container version differs",
+            {"version_contract": {"package_versions": {"container": "27.02", "conda": "27.02.00"}}},
+            {},
+        ),
+        ("callers commit is not the trains", {}, {"source": "f" * 40}),
+        ("callers version is not the trains", {}, {"version": "27.02"}),
+        ("digest does not match", {}, {"digest": "0" * 64}),
+    ],
+)
+def test_a_train_that_does_not_freeze_these_inputs_is_refused_and_writes_nothing_usable(
+    tmp_path, label, changes, kwargs
+):
+    result, _ = check_train(tmp_path, make_train(**changes), **kwargs)
+    assert result.returncode != 0, label
+
+
+# ---------------------------------------------------------------------------- the image's GHCR name and record
+
+
+def name_image(tmp_path, **overrides):
+    env = {
+        "KIND": "base",
+        "CUDA_TAG": "12",
+        "ARCH": "amd64",
+        "TRAIN_SHA256": TRAIN,
+        "RAPIDS_VERSION_MAJOR_MINOR": VERSION,
+    }
+    env.update(overrides)
+    return run_step("build", "ghcr", tmp_path, env)
+
+
+def test_the_image_name_is_private_and_bound_to_the_train_and_row(tmp_path):
+    result, out = name_image(tmp_path)
+    assert result.returncode == 0, result.stderr
+    assert out == {
+        "image": f"ghcr.io/rapidsai/release-candidates/base:{TRAIN}-26.12-cuda12-amd64",
+        "build": "26.12-cuda12-amd64",
+    }
+    (tmp_path / "n").mkdir()
+    result, out = name_image(tmp_path / "n", KIND="notebooks", CUDA_TAG="13", ARCH="arm64")
+    assert out["image"] == f"ghcr.io/rapidsai/release-candidates/notebooks:{TRAIN}-26.12-cuda13-arm64"
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"KIND": "cuvs-bench"},
+        {"KIND": "cuvs-bench-cpu"},
+        {"KIND": "base/../x"},
+        {"CUDA_TAG": "12.9"},
+        {"CUDA_TAG": ""},
+        {"ARCH": "riscv"},
+        {"TRAIN_SHA256": "abc"},
+        {"RAPIDS_VERSION_MAJOR_MINOR": "26"},
+    ],
+)
+def test_unexpected_names_fail_without_output(tmp_path, overrides):
+    result, out = name_image(tmp_path, **overrides)
+    assert result.returncode != 0
+    assert out == {}
+
+
+def test_the_build_writes_only_the_private_ghcr_image_and_never_a_docker_hub_tag():
+    _, build = step("build", "build")
+    assert "tags" not in build["with"]
+    # No layer cache this version: nothing candidate-built is written to a shared cache ref.
+    assert "cache-from" not in build["with"] and "cache-to" not in build["with"]
+    assert build["with"]["push"] is False
+    outputs = [line.strip() for line in build["with"]["outputs"].strip().splitlines()]
+    assert outputs == ["type=registry,name=${{ steps.ghcr.outputs.image }},oci-mediatypes=true"]
+    assert build["with"]["platforms"] == "linux/${{ matrix.ARCH }}"
+    assert build["with"]["provenance"] is False
+    assert "docker.io" not in json.dumps(build["with"])
+
+
+def test_the_build_uses_the_candidate_dockerfile_and_context_not_the_public_dockerfile():
+    _, build = step("build", "build")
+    assert build["with"]["file"] == ".candidate-state/candidate.Dockerfile"
+    assert build["with"]["context"] == "context"
+    assert build["with"]["target"] == "${{ matrix.KIND }}"
+
+
+def test_ghcr_login_uses_the_runs_own_token_after_docker_config_is_isolated():
+    isolate, _ = step("build", "Isolate Docker registry configuration")
+    login_index, login = step("build", "Log in to GHCR for candidate images")
+    build_index, _ = step("build", "build")
+    assert isolate < login_index < build_index
+    assert login["with"] == {
+        "registry": "ghcr.io",
+        "username": "${{ github.actor }}",
+        "password": "${{ github.token }}",
+    }
+
+
+def test_the_candidate_channel_comes_from_the_dependency_action_for_the_rapids_docker_unit():
+    _, prepare = step("build", "Prepare frozen candidate build inputs")
+    assert prepare["with"]["artifact-family"] == "container"
+    assert prepare["with"]["candidate-unit-id"] == "container:rapids-docker"
+    assert prepare["with"]["prepare-conda-channel"] == "true"
+    assert prepare["with"]["producer-repository"] == "rapidsai/docker"
+    assert prepare["with"]["producer-sha"] == "${{ inputs.sha }}"
+    assert prepare["with"]["candidate-train-sha256"] == "${{ inputs.candidate-train-sha256 }}"
+
+
+def test_build_steps_run_in_order_row_check_then_inputs_then_context_then_build_then_record_then_catalog():
+    order = [
+        step("build", name)[0]
+        for name in (
+            "row",
+            "Prepare frozen candidate build inputs",
+            "ghcr",
+            "context",
+            "args",
+            "build",
+            "record",
+            "Upload the image record for the index job",
+            "Publish run-bound private image catalog",
+        )
+    ]
+    assert order == sorted(order)
+
+
+MANIFEST = (
+    b'{"schemaVersion":2,"mediaType":"application/vnd.oci.image.manifest.v1+json",'
+    b'"config":{"mediaType":"application/vnd.oci.image.config.v1+json","digest":"sha256:'
+    + b"c" * 64
+    + b'","size":7},"layers":[]}'
+)
+DIGEST = "sha256:" + hashlib.sha256(MANIFEST).hexdigest()
+IMAGE = f"ghcr.io/rapidsai/release-candidates/base:{TRAIN}-26.12-cuda12-amd64"
+
+
+def write_record(tmp_path, *, manifest=MANIFEST, digest=DIGEST, trailing_newline=False, **overrides):
+    fake = tmp_path / "bin" / "docker"
+    fake.parent.mkdir()
+    (tmp_path / "manifest").write_bytes(manifest + (b"\n" if trailing_newline else b""))
+    fake.write_text('#!/bin/bash\nprintf "%s\\n" "$*" > "$DOCKER_ARGS"\ncat "$MANIFEST_FILE"\n')
+    fake.chmod(0o755)
+    work = tmp_path / "work"
+    work.mkdir()
+    env = {
+        "PATH": f"{fake.parent}:{os.environ['PATH']}",
+        "DOCKER_ARGS": str(tmp_path / "docker-args"),
+        "MANIFEST_FILE": str(tmp_path / "manifest"),
+        "IMAGE": IMAGE,
+        "DIGEST": digest,
+        "KIND": "base",
+        "CUDA_TAG": "12",
+        "ARCH": "amd64",
+        "RAPIDS_VERSION_MAJOR_MINOR": VERSION,
+        "BUILD": "26.12-cuda12-amd64",
+    }
+    env.update(overrides)
+    result, _ = run_step("build", "record", tmp_path, env, cwd=work)
+    return result, work / ".release-candidate-artifacts" / "container"
+
+
+def test_the_record_names_the_pushed_manifest_by_its_exact_bytes_and_the_frozen_identity(tmp_path):
+    result, directory = write_record(tmp_path)
+    assert result.returncode == 0, result.stderr
+    assert (tmp_path / "docker-args").read_text().split() == [
+        "buildx",
+        "imagetools",
+        "inspect",
+        f"ghcr.io/rapidsai/release-candidates/base@{DIGEST}",
+        "--raw",
+    ]
+    name = "image-base-26.12-cuda12-amd64.oci-image.json"
+    assert json.loads((directory / name).read_text()) == {
+        "schema_version": 1,
+        "registry": "ghcr.io",
+        "repository": "rapidsai/release-candidates/base",
+        "digest": DIGEST,
+        "media_type": "application/vnd.oci.image.manifest.v1+json",
+        "config_digest": "sha256:" + "c" * 64,
+        "platform": "linux/amd64",
+        "size": len(MANIFEST),
+    }
+    # Exactly the identity the train freeze emits for the per-arch image.
+    assert json.loads((directory / "package-identity.json").read_text()) == {
+        "ecosystem": "container",
+        "name": "docker.io/rapidsai/base",
+        "version": "26.12",
+        "build": "26.12-cuda12-amd64",
+        "platform": "linux/amd64",
+    }
+    assert sorted(path.name for path in directory.iterdir()) == [name, "package-identity.json"]
+
+
+def test_one_trailing_newline_from_the_inspect_output_is_not_part_of_the_manifest(tmp_path):
+    result, directory = write_record(tmp_path, trailing_newline=True)
+    assert result.returncode == 0, result.stderr
+    [record] = directory.glob("*.oci-image.json")
+    assert json.loads(record.read_text())["size"] == len(MANIFEST)
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"digest": "sha256:" + "0" * 64},
+        {"digest": "latest"},
+        {"manifest": MANIFEST.replace(b"image.manifest", b"image.index")},
+        {"manifest": b"not json"},
+        {"KIND": "cuvs-bench"},
+        {"ARCH": "riscv"},
+        {"CUDA_TAG": "x"},
+        {"BUILD": "26.12-cuda13-amd64"},
+        {"BUILD": "26.12-cuda12-py3.14-amd64"},
+        {"IMAGE": "docker.io/rapidsai/base:26.12"},
+        {"IMAGE": f"ghcr.io/rapidsai/release-candidates/notebooks:{TRAIN}-26.12-cuda12-amd64"},
+    ],
+)
+def test_a_manifest_that_is_not_the_pushed_image_writes_no_record(tmp_path, overrides):
+    if "manifest" in overrides and "digest" not in overrides:
+        overrides["digest"] = "sha256:" + hashlib.sha256(overrides["manifest"]).hexdigest()
+    keyword = {key: overrides.pop(key) for key in ("manifest", "digest") if key in overrides}
+    result, directory = write_record(tmp_path, **keyword, **overrides)
+    assert result.returncode != 0
+    assert not directory.exists() or not list(directory.glob("*.oci-image.json"))
+
+
+def test_the_image_record_reaches_the_index_job_and_the_catalog():
+    record, _ = step("build", "record")
+    upload, definition = step("build", "Upload the image record for the index job")
+    publish, dispatch = step("build", "Publish run-bound private image catalog")
+    build, _ = step("build", "build")
+    assert build < record < upload < publish
+    assert (
+        definition["with"]["name"]
+        == "docker-image-record-${{ matrix.KIND }}-cuda${{ matrix.CUDA_TAG }}-${{ matrix.ARCH }}"
+    )
+    assert definition["with"]["if-no-files-found"] == "error"
+    config = json.loads(dispatch["with"]["config"])
+    assert config["release_catalog_key"] == "container:rapids-docker"
+    assert config["artifacts"] == [{"path": "*.oci-image.json", "package_identity_file": "package-identity.json"}]
+    assert dispatch["with"]["candidate-matrix-arch"] == "${{ matrix.ARCH }}"
+    assert dispatch["with"]["upload-to-s3"] == "true"
+
+
+# ----------------------------------------------------------------------------------------------- the index
+
+AMD = (
+    b'{"schemaVersion":2,"mediaType":"application/vnd.oci.image.manifest.v1+json","config":{"digest":"sha256:'
+    + b"1" * 64
+    + b'"},"layers":[]}'
+)
+ARM = (
+    b'{"schemaVersion":2,"mediaType":"application/vnd.oci.image.manifest.v1+json","config":{"digest":"sha256:'
+    + b"2" * 64
+    + b'"},"layers":[]}'
+)
+
+
+def sha(data):
+    return "sha256:" + hashlib.sha256(data).hexdigest()
+
+
+def index_bytes(members, media="application/vnd.oci.image.index.v1+json", extra=None):
+    manifests = [
+        {
+            "mediaType": "application/vnd.oci.image.manifest.v1+json",
+            "digest": digest,
+            "size": size,
+            "platform": {"architecture": arch, "os": "linux"},
+        }
+        for digest, size, arch in members
+    ]
+    manifests.extend(extra or [])
+    return json.dumps({"schemaVersion": 2, "mediaType": media, "manifests": manifests}).encode()
+
+
+GOOD_INDEX = index_bytes([(sha(AMD), len(AMD), "amd64"), (sha(ARM), len(ARM), "arm64")])
+INDEX_TAG = f"{TRAIN}-26.12-cuda12"
+REPOSITORY = "ghcr.io/rapidsai/release-candidates/base"
+FAKE_DOCKER = """#!{python}
+import os, pathlib, sys
+args = sys.argv[1:]
+with open(os.environ["DOCKER_LOG"], "a") as log:
+    log.write(" ".join(args) + "\\n")
+registry = pathlib.Path(os.environ["REGISTRY"])
+if args[:3] == ["buildx", "imagetools", "create"]:
+    sys.exit(int(os.environ.get("CREATE_STATUS", "0")))
+if args[:3] == ["buildx", "imagetools", "inspect"] and args[-1] == "--raw":
+    ref = args[3]
+    key = ref.split("@", 1)[1].replace(":", "-") if "@" in ref else "tag-" + ref.rsplit(":", 1)[1]
+    path = registry / key
+    if not path.exists():
+        sys.stderr.write("not found: " + ref + "\\n")
+        sys.exit(1)
+    sys.stdout.buffer.write(path.read_bytes())
+    sys.exit(0)
+sys.exit(2)
+"""
+
+
+def image_record(manifest, arch, **changes):
+    record = {
+        "schema_version": 1,
+        "registry": "ghcr.io",
+        "repository": "rapidsai/release-candidates/base",
+        "digest": sha(manifest),
+        "media_type": "application/vnd.oci.image.manifest.v1+json",
+        "config_digest": "sha256:" + ("1" if arch == "amd64" else "2") * 64,
+        "platform": f"linux/{arch}",
+        "size": len(manifest),
+    }
+    record.update(changes)
+    return record
+
+
+def run_index(tmp_path, *, records=None, registry=None, create_status="0", **overrides):
+    records = [image_record(AMD, "amd64"), image_record(ARM, "arm64")] if records is None else records
+    registry = (
+        {sha(AMD): AMD, sha(ARM): ARM, sha(GOOD_INDEX): GOOD_INDEX, "tag": GOOD_INDEX} if registry is None else registry
+    )
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    fake = bin_dir / "docker"
+    fake.write_text(FAKE_DOCKER.format(python=sys.executable))
+    fake.chmod(0o755)
+    directory = tmp_path / "registry"
+    directory.mkdir()
+    for key, data in registry.items():
+        name = "tag-" + INDEX_TAG if key == "tag" else key.replace(":", "-")
+        (directory / name).write_bytes(data)
+    record_dir = tmp_path / "records"
+    record_dir.mkdir()
+    for number, record in enumerate(records):
+        (record_dir / f"image-{number}.oci-image.json").write_text(json.dumps(record))
+    work = tmp_path / "work"
+    work.mkdir()
+    env = {
+        "PATH": f"{bin_dir}:{os.environ['PATH']}",
+        "DOCKER_LOG": str(tmp_path / "docker-log"),
+        "REGISTRY": str(directory),
+        "CREATE_STATUS": create_status,
+        "RECORDS_DIR": str(record_dir),
+        "KIND": "base",
+        "CUDA_TAG": "12",
+        "TRAIN_SHA256": TRAIN,
+        "RAPIDS_VERSION_MAJOR_MINOR": VERSION,
+    }
+    env.update(overrides)
+    result, _ = run_step("index", "index", tmp_path, env, cwd=work)
+    log = (tmp_path / "docker-log").read_text().splitlines() if (tmp_path / "docker-log").exists() else []
+    return result, work / ".release-candidate-artifacts" / "container", log
+
+
+def test_the_index_is_assembled_from_exactly_the_two_arch_manifests_and_read_back_by_digest(tmp_path):
+    result, directory, log = run_index(tmp_path)
+    assert result.returncode == 0, result.stderr
+    [create] = [line for line in log if " create " in f" {line} "]
+    assert create.split() == [
+        "buildx",
+        "imagetools",
+        "create",
+        "--tag",
+        f"{REPOSITORY}:{INDEX_TAG}",
+        f"{REPOSITORY}@{sha(AMD)}",
+        f"{REPOSITORY}@{sha(ARM)}",
+    ]
+    # The index digest is read back by digest, after it was named from the tag it was created under.
+    assert f"buildx imagetools inspect {REPOSITORY}@{sha(GOOD_INDEX)} --raw" in log
+    name = "index-base-26.12-cuda12.oci-index.json"
+    assert json.loads((directory / name).read_text()) == {
+        "schema_version": 1,
+        "registry": "ghcr.io",
+        "repository": "rapidsai/release-candidates/base",
+        "digest": sha(GOOD_INDEX),
+        "media_type": "application/vnd.oci.image.index.v1+json",
+        "size": len(GOOD_INDEX),
+        "members": [
+            {"digest": sha(AMD), "platform": "linux/amd64", "size": len(AMD)},
+            {"digest": sha(ARM), "platform": "linux/arm64", "size": len(ARM)},
+        ],
+    }
+    # The identity the train freeze emits for the index: no architecture in the build, both in the platform.
+    assert json.loads((directory / "package-identity.json").read_text()) == {
+        "ecosystem": "container",
+        "name": "docker.io/rapidsai/base",
+        "version": "26.12",
+        "build": "26.12-cuda12",
+        "platform": "linux/amd64+linux/arm64",
+    }
+    assert sorted(path.name for path in directory.iterdir()) == [name, "package-identity.json"]
+
+
+def assert_refused_before_any_side_effect(result, directory, log, *, created=False):
+    assert result.returncode != 0
+    assert not directory.exists() or not list(directory.iterdir())
+    if not created:
+        assert not [line for line in log if " create " in f" {line} "], "an index was pushed"
+
+
+@pytest.mark.parametrize(
+    "label",
+    ["one arch only", "same arch twice", "extra platform", "member digest not in the registry", "member bytes differ"],
+)
+def test_the_index_is_refused_without_both_arches_and_pushes_nothing(tmp_path, label):
+    amd, arm = image_record(AMD, "amd64"), image_record(ARM, "arm64")
+    registry = None
+    if label == "one arch only":
+        records = [amd]
+    elif label == "same arch twice":
+        records = [amd, image_record(AMD, "amd64")]
+    elif label == "extra platform":
+        records = [amd, arm, image_record(AMD, "riscv")]
+    elif label == "member digest not in the registry":
+        records = [amd, arm]
+        registry = {sha(AMD): AMD}
+    else:
+        records = [amd, arm]
+        registry = {sha(AMD): AMD, sha(ARM): ARM + b" "}
+    result, directory, log = run_index(tmp_path, records=records, registry=registry)
+    assert_refused_before_any_side_effect(result, directory, log)
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"repository": "rapidsai/release-candidates/notebooks"},
+        {"registry": "docker.io"},
+        {"media_type": "application/vnd.oci.image.index.v1+json"},
+        {"digest": "latest"},
+        {"size": 1},
+    ],
+)
+def test_a_member_record_that_is_not_this_variants_image_stops_the_index(tmp_path, overrides):
+    records = [image_record(AMD, "amd64", **overrides), image_record(ARM, "arm64")]
+    result, directory, log = run_index(tmp_path, records=records)
+    assert_refused_before_any_side_effect(result, directory, log)
+
+
+@pytest.mark.parametrize("kind", ["cuvs-bench", "cuvs-bench-cpu", "../x"])
+def test_only_base_and_notebooks_can_be_indexed(tmp_path, kind):
+    result, directory, log = run_index(tmp_path, KIND=kind)
+    assert_refused_before_any_side_effect(result, directory, log)
+
+
+@pytest.mark.parametrize(
+    "label",
+    [
+        "not an index",
+        "lists a non-member",
+        "misses an arch",
+        "adds a platform",
+        "wrong platform",
+        "not json",
+        "unreadable",
+    ],
+)
+def test_an_index_that_is_not_exactly_the_two_verified_members_writes_no_record(tmp_path, label):
+    members = [(sha(AMD), len(AMD), "amd64"), (sha(ARM), len(ARM), "arm64")]
+    stranger = {
+        "mediaType": "application/vnd.oci.image.manifest.v1+json",
+        "digest": "sha256:" + "9" * 64,
+        "size": 5,
+        "platform": {"architecture": "riscv64", "os": "linux"},
+    }
+    built = {
+        "not an index": index_bytes(members, media="application/vnd.oci.image.manifest.v1+json"),
+        "lists a non-member": index_bytes([(sha(AMD), len(AMD), "amd64"), ("sha256:" + "9" * 64, 5, "arm64")]),
+        "misses an arch": index_bytes(members[:1]),
+        "adds a platform": index_bytes(members, extra=[stranger]),
+        "wrong platform": index_bytes([(sha(AMD), len(AMD), "arm64"), (sha(ARM), len(ARM), "amd64")]),
+        "not json": b"not json",
+        "unreadable": None,
+    }[label]
+    registry = {sha(AMD): AMD, sha(ARM): ARM}
+    if built is not None:
+        registry[sha(built)] = built
+        registry["tag"] = built
+    # created=True: the index has to be created before it can be read back; the record is what must not exist.
+    result, directory, log = run_index(tmp_path, registry=registry)
+    assert_refused_before_any_side_effect(result, directory, log, created=True)
+
+
+def test_a_failed_create_writes_no_record(tmp_path):
+    result, directory, log = run_index(tmp_path, create_status="1")
+    assert_refused_before_any_side_effect(result, directory, log, created=True)
+
+
+def test_the_index_job_reads_only_this_variants_records_and_publishes_its_own_catalog_entry():
+    _, download = step("index", "Download this variant's two image records")
+    assert download["with"]["pattern"] == "docker-image-record-${{ matrix.KIND }}-cuda${{ matrix.CUDA_TAG }}-*"
+    assert download["with"]["merge-multiple"] is True
+    assert download["with"]["path"] == "records"
+    read, _ = step("index", "Download this variant's two image records")
+    make, _ = step("index", "index")
+    publish, dispatch = step("index", "Publish run-bound private index catalog")
+    assert read < make < publish
+    config = json.loads(dispatch["with"]["config"])
+    assert config["release_catalog_key"] == "container:rapids-docker"
+    assert config["artifacts"] == [{"path": "*.oci-index.json", "package_identity_file": "package-identity.json"}]
+    assert dispatch["with"]["source-artifact-name"] == ("docker-index-${{ matrix.KIND }}-cuda${{ matrix.CUDA_TAG }}")
+
+
+# ------------------------------------------------------------------------------------------ the helper module
+
+NATIVE = {
+    "include": [
+        {
+            "CUDA_VER": "12.9.1",
+            "PYTHON_VER": "3.14",
+            "LINUX_VER": "ubuntu24.04",
+            "LINUX_DISTRO": "ubuntu",
+            "LINUX_DISTRO_VER": "24.04",
+            "CUDA_TAG": "12",
+            "BUILD_CUVS_BENCH_CPU_IMAGE": False,
+            "ARCHES": ["amd64", "arm64"],
+        },
+        {
+            "CUDA_VER": "13.4.3",
+            "PYTHON_VER": "3.14",
+            "LINUX_VER": "ubuntu24.04",
+            "LINUX_DISTRO": "ubuntu",
+            "LINUX_DISTRO_VER": "24.04",
+            "CUDA_TAG": "13",
+            "BUILD_CUVS_BENCH_CPU_IMAGE": True,
+            "ARCHES": ["amd64", "arm64"],
+        },
+    ]
+}
+
+
+def frozen_identities(version, cudas=("12", "13")):
+    """What the train freeze (release-scripts ee60020) emits for docker, written out from its rule."""
+    identities = set()
+    for kind in ("base", "notebooks"):
+        for cuda in cudas:
+            name, build = f"docker.io/rapidsai/{kind}", f"{version}-cuda{cuda}"
+            identities.add((name, version, build, "linux/amd64+linux/arm64"))
+            identities.update((name, version, f"{build}-{arch}", f"linux/{arch}") for arch in ("amd64", "arm64"))
+    return identities
+
+
+def test_the_matrix_is_base_and_notebooks_only_one_row_per_arch_and_no_cuvs_bench():
+    rows = candidate.container_matrix(NATIVE, VERSION)["include"]
+    assert {row["KIND"] for row in rows} == {"base", "notebooks"}
+    assert len(rows) == 2 * 2 * 2
+    assert not [
+        row for row in rows if "cuvs" in json.dumps(row) or "ARCHES" in row or "BUILD_CUVS_BENCH_CPU_IMAGE" in row
+    ]
+    assert all(row["ARCH"] in {"amd64", "arm64"} for row in rows)
+
+
+def test_row_names_and_the_index_matrix_match_what_the_train_freezes():
+    rows = candidate.container_matrix(NATIVE, VERSION)["include"]
+    names = {
+        (
+            "docker.io/rapidsai/" + row["KIND"],
+            VERSION,
+            f"{VERSION}-cuda{row['CUDA_TAG']}-{row['ARCH']}",
+            f"linux/{row['ARCH']}",
+        )
+        for row in rows
+    }
+    indexes = {
+        ("docker.io/rapidsai/" + row["KIND"], VERSION, f"{VERSION}-cuda{row['CUDA_TAG']}", "linux/amd64+linux/arm64")
+        for row in candidate.index_matrix({"include": rows})["include"]
+    }
+    assert names | indexes == frozen_identities(VERSION)
+    assert len(indexes) == 4
+
+
+@pytest.mark.parametrize(
+    "arches",
+    [["amd64"], ["arm64"], ["amd64", "arm64", "riscv"], ["amd64", "amd64"], []],
+)
+def test_a_native_matrix_that_is_not_exactly_two_architectures_is_refused(arches):
+    native = {"include": [{**NATIVE["include"][0], "ARCHES": arches}]}
+    with pytest.raises(ValueError, match="architecture"):
+        candidate.container_matrix(native, VERSION)
+
+
+def test_two_python_versions_for_one_cuda_major_would_collide_and_are_refused():
+    native = {"include": [NATIVE["include"][0], {**NATIVE["include"][0], "PYTHON_VER": "3.13"}]}
+    with pytest.raises(ValueError, match="more than one"):
+        candidate.container_matrix(native, VERSION)
+
+
+@pytest.mark.parametrize("version", ["26.12.01", "26", "x", ""])
+def test_an_invalid_frozen_version_is_refused(version):
+    with pytest.raises(ValueError, match="version"):
+        candidate.container_matrix(NATIVE, version)
+
+
+def test_an_index_row_needs_both_architectures_built_in_the_same_run():
+    rows = candidate.container_matrix(NATIVE, VERSION)["include"]
+    with pytest.raises(ValueError, match="both architectures"):
+        candidate.index_matrix(
+            {"include": [row for row in rows if not (row["KIND"] == "base" and row["ARCH"] == "arm64")]}
+        )
+
+
+def test_check_matrix_requires_the_callers_matrix_to_equal_docker_own_matrix_and_hold_the_row():
+    expected = candidate.container_matrix(NATIVE, VERSION)
+    rows = expected["include"]
+    candidate.check_matrix(expected, expected, rows[0])
+    with pytest.raises(ValueError, match="matrix"):
+        candidate.check_matrix({"include": rows[:-1]}, expected, rows[0])
+    with pytest.raises(ValueError, match="matrix"):
+        candidate.check_matrix({"include": rows + [{**rows[0], "KIND": "cuvs-bench"}]}, expected, rows[0])
+    with pytest.raises(ValueError, match="row"):
+        candidate.check_matrix(expected, expected, {**rows[0], "CUDA_TAG": "11"})
+
+
+def make_sources(**changes):
+    train = {
+        "source_revisions": {"integration": "1" * 40, "docker": SOURCE},
+        "github_repositories": {"integration": "rapidsai/integration", "docker": "rapidsai/docker"},
+        "build_tool_revisions": {"dependency-file-generator": "2" * 40},
+        "rapids_metadata_revision": "3" * 40,
+    }
+    train.update(changes)
+    return train
+
+
+def test_frozen_sources_are_integration_dependency_file_generator_and_rapids_metadata_by_full_sha():
+    assert candidate.frozen_sources(make_sources()) == {
+        "integration": {"repository": "rapidsai/integration", "revision": "1" * 40},
+        "dependency-file-generator": {"repository": "rapidsai/dependency-file-generator", "revision": "2" * 40},
+        "rapids-metadata": {"repository": "rapidsai/rapids-metadata", "revision": "3" * 40},
+    }
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"source_revisions": {"docker": SOURCE}},
+        {"source_revisions": {"integration": "main", "docker": SOURCE}},
+        {"source_revisions": {"integration": "1" * 39, "docker": SOURCE}},
+        {"github_repositories": {"docker": "rapidsai/docker"}},
+        {"github_repositories": {"integration": "not a repository", "docker": "rapidsai/docker"}},
+        {"build_tool_revisions": {}},
+        {"build_tool_revisions": {"dependency-file-generator": "v1.22"}},
+        {"rapids_metadata_revision": ""},
+        {"rapids_metadata_revision": "HEAD"},
+    ],
+)
+def test_a_source_the_train_does_not_pin_is_refused(changes):
+    with pytest.raises(ValueError, match="frozen"):
+        candidate.frozen_sources(make_sources(**changes))
+
+
+UPSTREAM = """\
+FROM python:${PYTHON_VER} AS dependencies
+ARG RAPIDS_BRANCH="main"
+COPY condarc /condarc
+COPY notebooks.sh /notebooks.sh
+RUN <<EOF
+PACKAGES_TO_INSTALL=(
+  'conda-merge==0.3.*'
+  'rapids-dependency-file-generator==1.*,>=1.22'
+)
+EOF
+
+FROM miniforge-cuda AS base
+RUN echo base
+COPY condarc /opt/conda/.condarc
+
+# Notebooks image
+FROM base AS notebooks
+RUN echo notebooks
+"""
+DFG = {"repository": "rapidsai/dependency-file-generator", "revision": "2" * 40}
+METADATA = {"repository": "rapidsai/rapids-metadata", "revision": "3" * 40}
+
+
+def test_the_candidate_dockerfile_installs_pinned_tooling_and_verifies_every_target_without_keeping_the_channel():
+    text = candidate.candidate_dockerfile(UPSTREAM, DFG, METADATA)
+    assert f"rapids-metadata @ git+https://github.com/rapidsai/rapids-metadata.git@{'3' * 40}" in text
+    assert (
+        f"rapids-dependency-file-generator @ git+https://github.com/rapidsai/dependency-file-generator.git@{'2' * 40}"
+        in text
+    )
+    assert "rapids-dependency-file-generator==1.*" not in text
+    assert "ENV RAPIDS_RELEASE_CANDIDATE=1" in text
+    # Verified at the end of the base target and again at the end of the notebooks target.
+    assert len([line for line in text.splitlines() if line.endswith(" python /verify-candidate-environment.py")]) == 2
+    # The private channel is bind-mounted for every RUN, never copied into a layer.
+    runs = [line for line in text.splitlines() if line.startswith("RUN ")]
+    assert runs
+    assert all("--mount=type=bind,source=candidate-channel,target=/candidate-channel,readonly" in line for line in runs)
+    assert "COPY candidate-channel" not in text
+
+
+@pytest.mark.parametrize(
+    "statement",
+    ['ARG RAPIDS_BRANCH="main"', "COPY notebooks.sh /notebooks.sh", "'rapids-dependency-file-generator==1.*,>=1.22'"],
+)
+def test_a_dockerfile_that_lost_a_reviewed_statement_is_refused_not_built_unverified(statement):
+    with pytest.raises(ValueError, match="reviewed statement"):
+        candidate.candidate_dockerfile(UPSTREAM.replace(statement, "# gone"), DFG, METADATA)
+
+
+def write_channel(tmp_path, packages):
+    for platform, files in packages.items():
+        directory = tmp_path / platform
+        directory.mkdir(parents=True)
+        (directory / "repodata.json").write_text(json.dumps({"packages": {}, "packages.conda": files}))
+    return tmp_path
+
+
+def test_package_receipts_record_every_channel_package_by_sha256_and_always_own_the_rapids_metapackage(tmp_path):
+    channel = write_channel(tmp_path, {"noarch": {"rapids-26.12.conda": {"name": "rapids", "sha256": "4" * 64}}})
+    receipts = candidate.package_receipts(channel, {"cudf"}, ["rapids", "rapids-cli"])
+    assert receipts == {
+        "schema_version": 1,
+        "owned_names": ["cudf", "rapids"],
+        "required": ["rapids", "rapids-cli"],
+        "packages": {"noarch/rapids-26.12.conda": {"name": "rapids", "sha256": "4" * 64}},
+    }
+
+
+def test_a_channel_package_without_a_sha256_is_refused(tmp_path):
+    channel = write_channel(tmp_path, {"noarch": {"x.conda": {"name": "x", "sha256": "nope"}}})
+    with pytest.raises(ValueError, match="receipt"):
+        candidate.package_receipts(channel, set(), [])
+
+
+RECEIPTS = {
+    "required": ["rapids"],
+    "owned_names": ["cudf", "rapids"],
+    "packages": {
+        "linux-64/cudf-1.conda": {"name": "cudf", "sha256": "5" * 64},
+        "noarch/rapids-1.conda": {"name": "rapids", "sha256": "6" * 64},
+    },
+}
+
+
+def installed(name, url, digest):
+    return {"name": name, "url": url, "sha256": digest}
+
+
+GOOD = [
+    installed("cudf", "file:///candidate-channel/linux-64/cudf-1.conda", "5" * 64),
+    installed("rapids", "file:///candidate-channel/noarch/rapids-1.conda", "6" * 64),
+    installed("numpy", "https://conda.anaconda.org/conda-forge/linux-64/numpy-2.conda", "7" * 64),
+]
+
+
+def test_an_environment_whose_train_owned_packages_all_came_from_the_private_channel_passes():
+    verifier.verify_environment(RECEIPTS, GOOD)
+
+
+@pytest.mark.parametrize(
+    ("label", "records"),
+    [
+        (
+            "public substitute",
+            [GOOD[0], installed("rapids", "https://conda.anaconda.org/rapidsai/noarch/rapids-1.conda", "6" * 64)],
+        ),
+        ("other channel path", [GOOD[0], installed("rapids", "file:///elsewhere/noarch/rapids-1.conda", "6" * 64)]),
+        ("different bytes", [GOOD[0], installed("rapids", GOOD[1]["url"], "0" * 64)]),
+        ("different name at the path", [GOOD[0], installed("rapids", GOOD[0]["url"], "5" * 64)]),
+        ("required package missing", [GOOD[0]]),
+    ],
+)
+def test_an_environment_with_a_public_or_altered_train_package_is_refused(label, records):
+    with pytest.raises(ValueError):
+        verifier.verify_environment(RECEIPTS, records)

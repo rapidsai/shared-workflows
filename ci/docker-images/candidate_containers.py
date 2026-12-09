@@ -1,0 +1,360 @@
+# Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+"""Prepare rapidsai/docker's base and notebooks images for a release-candidate build from immutable train inputs.
+
+Ported from rapidsai/docker's release-test-build-system-enrollment branch (ci/candidate_containers.py). It differs in
+what the release train now freezes (see release-scripts' container_expectations.py):
+
+* only `base` and `notebooks` are built; cuvs-bench and cuvs-bench-cpu stay outside the train;
+* one image per (kind, CUDA major, architecture), named `<YY.MM>-cuda<major>-<arch>`, and one multi-arch index per
+  (kind, CUDA major), named `<YY.MM>-cuda<major>`; Python is not part of the name, so a second Python version for one
+  CUDA major is refused rather than silently colliding;
+* the docker checkout is a parameter (the workflow checks it out at the train's frozen commit), not the repository
+  this file lives in.
+
+Every input comes from the train or the docker checkout at the train's commit. A missing or unpinned input raises.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import shutil
+import subprocess  # nosec B404 - invokes a validated tool allowlist without a shell.
+import sys
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+TOOLS = {"git", "docker", "bash", "python3"}
+KINDS = ("base", "notebooks")
+ARCHES = ("amd64", "arm64")
+INTEGRATION = "integration"
+REVISION = re.compile(r"[0-9a-f]{40}")
+REPOSITORY = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
+VERSION = re.compile(r"[0-9]{2}\.[0-9]{2}")
+DROPPED_NATIVE_KEYS = {"ARCHES", "BUILD_CUVS_BENCH_CPU_IMAGE"}
+
+
+def run(arguments, *, cwd, env=None, stream=False):
+    """Invoke only installed build tools, without interpreting shell input."""
+    if arguments[0] not in TOOLS:
+        raise ValueError("unsupported candidate build tool")
+    executable = shutil.which(arguments[0])
+    if executable is None:
+        raise ValueError(f"required candidate tool is unavailable: {arguments[0]}")
+    # The executable is resolved from the reviewed job PATH; arguments are never shell code.
+    result = subprocess.run(  # noqa: S603 # nosec B603
+        [executable, *arguments[1:]],
+        cwd=cwd,
+        env=env,
+        check=True,
+        capture_output=not stream,
+        text=True,
+    )
+    return (result.stdout or "").strip()
+
+
+def _key(row):
+    return json.dumps(row, sort_keys=True)
+
+
+def container_matrix(native, version):
+    """Expand docker's own native matrix into one row per (kind, CUDA major, architecture)."""
+    if not VERSION.fullmatch(version):
+        raise ValueError("invalid frozen container version")
+    result = []
+    for row in native["include"]:
+        cuda = row["CUDA_TAG"]
+        if not isinstance(cuda, str) or not cuda.isdigit() or not str(row["CUDA_VER"]).startswith(cuda + "."):
+            raise ValueError("native matrix row has an invalid CUDA major")
+        if sorted(row["ARCHES"]) != list(ARCHES):
+            raise ValueError("native matrix row must build exactly the amd64 and arm64 architectures")
+        base = {key: value for key, value in row.items() if key not in DROPPED_NATIVE_KEYS}
+        for kind in KINDS:
+            for arch in ARCHES:
+                result.append({**base, "KIND": kind, "ARCH": arch})
+    names = [(row["KIND"], row["CUDA_TAG"], row["ARCH"]) for row in result]
+    if not result or len(set(names)) != len(names):
+        raise ValueError("native matrix has more than one row for a CUDA major (names would collide) or is empty")
+    return {"include": result}
+
+
+def index_matrix(matrix):
+    """One row per variant (kind, CUDA major); each must have been built for both architectures."""
+    variants = {}
+    for row in matrix["include"]:
+        variants.setdefault((row["KIND"], row["CUDA_TAG"]), []).append(row)
+    result = []
+    for (kind, cuda), rows in sorted(variants.items()):
+        if sorted(row["ARCH"] for row in rows) != list(ARCHES):
+            raise ValueError(f"variant {kind} cuda{cuda} is not built for both architectures")
+        result.append({"KIND": kind, "CUDA_VER": rows[0]["CUDA_VER"], "CUDA_TAG": cuda})
+    if not result:
+        raise ValueError("the matrix holds no image variants")
+    return {"include": result}
+
+
+def check_matrix(given, expected, row=None, variant=None):
+    """The caller's matrix must be exactly what docker produces at the train's commit, and hold this row or variant."""
+    if sorted(map(_key, given["include"])) != sorted(map(_key, expected["include"])):
+        raise ValueError("the caller's matrix is not the matrix docker produces at the train's commit")
+    if (row is None) == (variant is None):
+        raise ValueError("name exactly one of a build row or an index variant")
+    if row is not None and _key(row) not in set(map(_key, given["include"])):
+        raise ValueError("this build row is not in the matrix")
+    if variant is not None and _key(variant) not in set(map(_key, index_matrix(expected)["include"])):
+        raise ValueError("this index variant is not in the matrix")
+
+
+def frozen_sources(train):
+    """The sources the image build consumes, each a full commit SHA the train froze."""
+    revision = train.get("source_revisions", {}).get(INTEGRATION, "")
+    repository = train.get("github_repositories", {}).get(INTEGRATION, "")
+    if not REVISION.fullmatch(revision) or not REPOSITORY.fullmatch(repository):
+        raise ValueError(f"missing frozen container source: {INTEGRATION}")
+    sources = {INTEGRATION: {"repository": repository, "revision": revision}}
+    dfg = train.get("build_tool_revisions", {}).get("dependency-file-generator", "")
+    if not REVISION.fullmatch(dfg):
+        raise ValueError("missing frozen dependency-file-generator source")
+    sources["dependency-file-generator"] = {"repository": "rapidsai/dependency-file-generator", "revision": dfg}
+    metadata = train.get("rapids_metadata_revision", "")
+    if not REVISION.fullmatch(metadata):
+        raise ValueError("missing frozen rapids-metadata source")
+    sources["rapids-metadata"] = {"repository": "rapidsai/rapids-metadata", "revision": metadata}
+    return sources
+
+
+def checkout_source(source, destination, root):
+    run(["git", "init", "--quiet", str(destination)], cwd=root)
+    run(
+        ["git", "-C", str(destination), "remote", "add", "origin", f"https://github.com/{source['repository']}.git"],
+        cwd=root,
+    )
+    run(["git", "-C", str(destination), "fetch", "--quiet", "--depth", "1", "origin", source["revision"]], cwd=root)
+    run(["git", "-C", str(destination), "checkout", "--quiet", "--detach", "FETCH_HEAD"], cwd=root)
+    if run(["git", "-C", str(destination), "rev-parse", "HEAD"], cwd=root) != source["revision"]:
+        raise ValueError("container source checkout is not the frozen commit")
+
+
+def replace_once(source, before, after):
+    if source.count(before) != 1:
+        raise ValueError(f"candidate Dockerfile requires one reviewed statement: {before}")
+    return source.replace(before, after, 1)
+
+
+def candidate_dockerfile(source, dfg_source, metadata_source):
+    """Inject a private channel and verification without changing docker's public Dockerfile.
+
+    Every statement the hooks anchor on must occur exactly once; a Dockerfile that moved on is refused rather than
+    built without the verification.
+    """
+    injection = (
+        "COPY candidate-package-receipts.json /candidate-package-receipts.json\n"
+        "COPY scripts/verify-candidate-environment.py /verify-candidate-environment.py\n"
+    )
+    if "COPY condarc /" not in source:
+        raise ValueError("candidate Dockerfile requires one reviewed statement: COPY condarc /")
+    source = source.replace("COPY condarc /", injection + "COPY condarc /")
+    source = replace_once(
+        source, 'ARG RAPIDS_BRANCH="main"', 'ARG RAPIDS_BRANCH="main"\nENV RAPIDS_RELEASE_CANDIDATE=1'
+    )
+    source = replace_once(
+        source,
+        "COPY notebooks.sh /notebooks.sh",
+        "COPY notebooks.sh /notebooks.sh\nCOPY candidate-source-manifest.json /candidate-source-manifest.json",
+    )
+    source = replace_once(
+        source,
+        "'rapids-dependency-file-generator==1.*,>=1.22'",
+        f"'rapids-metadata @ git+https://github.com/{metadata_source['repository']}.git@{metadata_source['revision']}'\n"
+        f"  'rapids-dependency-file-generator @ git+https://github.com/{dfg_source['repository']}.git@{dfg_source['revision']}'",
+    )
+    # Every runtime target retains the real installs, then verifies their candidate origins.
+    source = replace_once(
+        source, "# Notebooks image\n", "RUN python /verify-candidate-environment.py\n\n# Notebooks image\n"
+    )
+    source += "\nRUN python /verify-candidate-environment.py\n"
+    # Mount the channel only while building so the OCI image does not retain all train archives.
+    return re.sub(
+        r"^RUN\s",
+        "RUN --mount=type=bind,source=candidate-channel,target=/candidate-channel,readonly ",
+        source,
+        flags=re.MULTILINE,
+    )
+
+
+def package_receipts(channel, owned_names, required):
+    packages = {}
+    for platform in ("linux-64", "linux-aarch64", "noarch"):
+        index = channel / platform / "repodata.json"
+        if not index.exists():
+            continue
+        document = json.loads(index.read_text())
+        for filename, record in {**document.get("packages", {}), **document.get("packages.conda", {})}.items():
+            if Path(filename).name != filename or not re.fullmatch(r"[0-9a-f]{64}", record.get("sha256", "")):
+                raise ValueError("private channel has an invalid package receipt")
+            packages[f"{platform}/{filename}"] = {"name": record["name"], "sha256": record["sha256"]}
+    return {
+        "schema_version": 1,
+        "owned_names": sorted(owned_names | {"rapids"}),
+        "required": required,
+        "packages": packages,
+    }
+
+
+def validated_sources(train, source_inputs):
+    """Require the producer's consumed sources in the common build-input receipt."""
+    sources = frozen_sources(train)
+    for name, source in sources.items():
+        family = "sources" if name == INTEGRATION else "build_tools"
+        if source_inputs.get(family, {}).get(name) != source:
+            raise ValueError(f"container source is absent from the validated build input receipt: {name}")
+    return sources
+
+
+def prepare_context(root, train, source_inputs, channel, gha_tools, arch, cuda, kind, datetime_string):
+    """Build the `rapids` metapackage from the frozen integration source and stage the candidate image context."""
+    import yaml  # only the build row needs it; the plan and index jobs run on a bare Python
+
+    if kind not in KINDS or arch not in ARCHES:
+        raise ValueError("unsupported container kind or architecture")
+    sources = validated_sources(train, source_inputs)
+    channel = Path(channel).resolve()
+    if not channel.is_dir():
+        raise ValueError("private candidate Conda channel is missing")
+    context = root / "context"
+    work = root / ".candidate-state"
+    work.mkdir(exist_ok=True)
+    aggregate = work / "aggregate"
+    aggregate.mkdir()
+    checkout_source(sources[INTEGRATION], aggregate / "integration", root)
+    shutil.copytree(channel, aggregate / "channel", symlinks=False)
+    version = train["version_contract"]["package_versions"]["conda"]
+    miniforge = str(yaml.safe_load((root / "versions.yaml").read_text())["MINIFORGE_VER"])
+    if not re.fullmatch(r"[0-9A-Za-z.-]+", miniforge) or not re.fullmatch(r"[0-9A-Za-z.]+", version):
+        raise ValueError("invalid frozen aggregate build version")
+    if not re.fullmatch(r"[0-9]{12}", datetime_string):
+        raise ValueError("aggregate build datetime must match the declared build input")
+    host_platform = "linux-64" if arch == "amd64" else "linux-aarch64"
+    (aggregate / "Dockerfile").write_text(
+        f"FROM condaforge/miniforge3:{miniforge} AS aggregate\n"
+        "COPY integration /source\nCOPY channel /channel\nWORKDIR /source\n"
+        f"ENV RAPIDS_PACKAGE_VERSION={version} RAPIDS_CUDA_VERSION={cuda} RAPIDS_DATETIME_STRING={datetime_string}\n"
+        "RUN conda install -y --override-channels -c conda-forge rattler-build=0.76.1 && "
+        "rattler-build build --experimental --recipe conda/recipes/rapids --variant-config conda/recipes/versions.yaml "
+        f"--channel /channel --channel conda-forge --host-platform {host_platform} --test skip --output-dir /out\n"
+        "FROM scratch\nCOPY --from=aggregate /out/noarch /noarch\n"
+    )
+    run(
+        [
+            "docker",
+            "buildx",
+            "build",
+            "--platform",
+            f"linux/{arch}",
+            "--output",
+            f"type=local,dest={aggregate / 'output'}",
+            str(aggregate),
+        ],
+        cwd=root,
+        stream=True,
+    )
+    outputs = list((aggregate / "output/noarch").glob("rapids-*.conda"))
+    if len(outputs) != 1:
+        raise ValueError("frozen integration recipe did not produce exactly one RAPIDS aggregate")
+    shutil.copy2(outputs[0], channel / "noarch" / outputs[0].name)
+    # The indexer is installed by the caller; no public RAPIDS channels are used.
+    run(["python3", "-m", "conda_index", "--threads", "1", str(channel)], cwd=root)
+    shutil.copytree(channel, context / "candidate-channel", symlinks=False)
+    for member in (context / "candidate-channel").rglob("*"):
+        member.chmod(0o755 if member.is_dir() else 0o644)
+    (context / "condarc").write_text(
+        "auto_update_conda: false\nchannel_priority: strict\nchannels:\n  - file:///candidate-channel\n  - conda-forge\n"
+    )
+    manifest = {
+        "schema_version": 1,
+        "source_revisions": {name: source["revision"] for name, source in sources.items()},
+        "github_repositories": {name: source["repository"] for name, source in sources.items()},
+    }
+    (context / "candidate-source-manifest.json").write_text(json.dumps(manifest, sort_keys=True) + "\n")
+    if (
+        run(["git", "-C", str(gha_tools), "rev-parse", "HEAD"], cwd=root)
+        != train["build_implementation_revisions"]["gha-tools"]
+    ):
+        raise ValueError("image gha-tools are not the frozen tool revision")
+    shutil.copytree(Path(gha_tools) / "tools", context / "candidate-gha-tools")
+    installer = "#!/bin/bash\nset -euo pipefail\ncp -a /candidate-gha-tools/. /usr/local/bin/\n"
+    (context / "scripts/install-gha-tools").write_text(installer)
+    shutil.copy2(HERE / "verify-candidate-environment.py", context / "scripts/verify-candidate-environment.py")
+    ignore = context / ".dockerignore"
+    ignore.write_text(
+        ignore.read_text()
+        + "\n!candidate-channel/\n!candidate-channel/**\n!candidate-gha-tools/\n!candidate-gha-tools/**\n"
+        "!candidate-source-manifest.json\n!candidate-package-receipts.json\n!scripts/verify-candidate-environment.py\n"
+    )
+    owned = {
+        package for unit in train["release_units"] if unit["artifact_family"] == "conda" for package in unit["packages"]
+    }
+    receipts = package_receipts(channel, owned, ["rapids", "rapids-cli"])
+    (context / "candidate-package-receipts.json").write_text(json.dumps(receipts, sort_keys=True) + "\n")
+    text = candidate_dockerfile(
+        (root / "Dockerfile").read_text(), sources["dependency-file-generator"], sources["rapids-metadata"]
+    )
+    text = re.sub(r"^(FROM .+)$", r"\1\nCOPY candidate-gha-tools /candidate-gha-tools", text, flags=re.MULTILINE)
+    (work / "candidate.Dockerfile").write_text(text)
+
+
+def expected_matrix(root, train):
+    native = json.loads(run(["bash", "ci/compute-matrix.sh"], cwd=root))
+    return container_matrix(native, train["version_contract"]["package_versions"]["container"])
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("command", choices=["matrix", "check-matrix", "index-matrix", "prepare"])
+    parser.add_argument("--docker-root", default=".", type=Path)
+    parser.add_argument("--train-file", type=Path)
+    parser.add_argument("--matrix", help="the caller's per-architecture matrix, as JSON")
+    parser.add_argument("--row", help="this build row, as JSON")
+    parser.add_argument("--variant", help="this index variant, as JSON")
+    parser.add_argument("--arch")
+    parser.add_argument("--cuda-version")
+    parser.add_argument("--kind")
+    args = parser.parse_args(argv)
+    root = args.docker_root.resolve()
+    if args.command == "index-matrix":
+        print(json.dumps(index_matrix(json.loads(args.matrix)), separators=(",", ":")))
+        return
+    train = json.loads(args.train_file.read_text())
+    if args.command == "matrix":
+        print(json.dumps(expected_matrix(root, train), separators=(",", ":")))
+    elif args.command == "check-matrix":
+        given = json.loads(args.matrix)
+        check_matrix(
+            given,
+            expected_matrix(root, train),
+            json.loads(args.row) if args.row else None,
+            json.loads(args.variant) if args.variant else None,
+        )
+        index_matrix(given)
+    else:
+        prepare_context(
+            root,
+            train,
+            json.loads(Path(os.environ["RELEASE_CANDIDATE_SOURCE_INPUTS"]).read_text()),
+            os.environ["RAPIDS_CANDIDATE_CONDA_CHANNEL"],
+            args.train_file.parent / "gha-tools",
+            args.arch,
+            args.cuda_version,
+            args.kind,
+            os.environ["RAPIDS_DATETIME_STRING"],
+        )
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (ValueError, KeyError, subprocess.CalledProcessError) as error:
+        print(f"candidate container error: {error}", file=sys.stderr)
+        sys.exit(1)

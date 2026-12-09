@@ -14,6 +14,17 @@ repos:
         args: ['--select=E,F,B', '--ignore=E501']
       - id: ruff-format
         files: ^(tests/test_((maven_http|conda_upload|container_upload)_contract|hosted_oci_preparation|guarded_oci_transport|guarded_oci_tls|guarded_oci_bearer|http_deadline|dummy_publication_demo|four_family_rehearsal|four_family_plan_contract|conda_channel_install|maven_signatures|candidate_image_matrix|build_workflow_dispatch)\.py|ci/((conda|container)-publish/local_rehearsal|container-publish/(hosted_preparation|guarded_oci_transport|guarded_oci_bearer|http_deadline)|prepare_candidate_image_matrix)\.py|ci/publication-rehearsal/[^/]+\.py)$
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.14.10
+    hooks:
+      - id: ruff-check
+        name: 'ruff-check (docker images, B and S rules)'
+        files: ^(tests/test_docker_images_release\.py|ci/docker-images/[^/]+\.py)$
+        args: ['--select=E,F,B,S', '--ignore=E501,S101']
+      - id: ruff-format
+        name: 'ruff-format (docker images)'
+        files: ^(tests/test_docker_images_release\.py|ci/docker-images/[^/]+\.py)$
+        args: ['--line-length=120']
   - repo: https://github.com/PyCQA/bandit
     rev: 1.9.2
     hooks:
@@ -48,7 +59,7 @@ repos:
     rev: v0.11.0.1-1
     hooks:
       - id: shellcheck
-        files: ^(\.github/actions/(select-candidate-version/select|evaluate-build-policy/evaluate|select-candidate-matrix/select|check-release-sccache/check|release-sccache-stats/stats)\.sh|ci/maven-publish/.*\.sh|ci/publication-rehearsal/sign_maven_fixture\.sh|tests/(candidate-workflow-contracts|select-candidate-version)\.sh)$
+        files: ^(\.github/actions/(select-candidate-version/select|evaluate-build-policy/evaluate|select-candidate-matrix/select|check-release-sccache/check|release-sccache-stats/stats)\.sh|ci/maven-publish/.*\.sh|ci/publication-rehearsal/sign_maven_fixture\.sh|tests/(candidate-workflow-contracts|select-candidate-version)\.sh|ci/docker-images/[^/]+\.sh)$
   - repo: https://github.com/rapidsai/pre-commit-hooks
     rev: v1.7.0
     hooks:
@@ -77,7 +88,7 @@ repos:
         always_run: true
       - id: release-workflow-tests
         name: release entrypoint, image and matrix tests
-        entry: python -B -m pytest -q tests/test_release_build_entrypoints.py tests/test_ci_images_ghcr.py tests/test_ci_images_row_reuse.py tests/test_wheel_staged_outputs.py tests/test_candidate_image_matrix.py tests/test_candidate_producer_sha.py tests/test_compute_matrix_python_versions.py tests/test_release_catalog_producer_key.py tests/test_release_job_summaries.py tests/test_check_release_sccache.py tests/test_wheels_build_composite.py tests/test_release_build_credentials.py tests/test_release_sccache_stats.py
+        entry: python -B -m pytest -q tests/test_release_build_entrypoints.py tests/test_ci_images_ghcr.py tests/test_ci_images_row_reuse.py tests/test_docker_images_release.py tests/test_wheel_staged_outputs.py tests/test_candidate_image_matrix.py tests/test_candidate_producer_sha.py tests/test_compute_matrix_python_versions.py tests/test_release_catalog_producer_key.py tests/test_release_job_summaries.py tests/test_check_release_sccache.py tests/test_wheels_build_composite.py tests/test_release_build_credentials.py tests/test_release_sccache_stats.py
         language: python
         additional_dependencies: [pytest==8.4.2, pyyaml==6.0.3]
         pass_filenames: false
