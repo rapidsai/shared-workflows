@@ -176,6 +176,48 @@ fi
 if grep -Fq 'DEPLOYMENT_STATE=PUBLISHED' "${GITHUB_OUTPUT}"; then exit 1; fi
 unset PORTAL_STATE POLL_TIMEOUT_SEC
 
+# After publication is requested the Portal may omit purls or report one
+# qualified purl per file. Both must still reach PUBLISHED, on the first
+# attempt (via PUBLISHING) and on a receipt-based rerun (already PUBLISHED).
+for after_purls in null '[]' \
+  '["pkg:maven/ai.rapids/example@26.08.0?type=jar","pkg:maven/ai.rapids/example@26.08.0?type=pom","pkg:maven/ai.rapids/example@26.08.0?classifier=sources&type=jar"]'; do
+  rm -f "${MOCK_STATE_DIR}"/* "${RECEIPT}" "${TEST_ROOT}/automatic-bundle.zip"
+  : > "${GITHUB_OUTPUT}"
+  export AFTER_PUBLISH_PURLS=${after_purls}
+  for after_state in PUBLISHING PUBLISHED; do
+    export AFTER_PUBLISH_STATE=${after_state} POLL_TIMEOUT_SEC=30
+    if [[ ${after_state} == PUBLISHING ]]; then
+      # Stalls in PUBLISHING: must time out, not fail the coordinate check.
+      if run_publish 2> "${TEST_ROOT}/stderr"; then
+        echo "PUBLISHING must not report success (${after_purls})" >&2; exit 1
+      fi
+      if grep -Fq 'does not match the complete release coordinate set' "${TEST_ROOT}/stderr"; then
+        cat "${TEST_ROOT}/stderr" >&2
+        echo "post-publish purls ${after_purls} must not fail the coordinate check" >&2; exit 1
+      fi
+      grep -Fq 'timed out waiting for PUBLISHED' "${TEST_ROOT}/stderr"
+    else
+      run_publish
+      grep -Fx 'DEPLOYMENT_STATE=PUBLISHED' "${GITHUB_OUTPUT}"
+    fi
+  done
+  [[ $(wc -l < "${MOCK_STATE_DIR}/uploads.log") -eq 1 ]]
+  [[ $(wc -l < "${MOCK_STATE_DIR}/publish.log") -eq 1 ]]
+done
+
+# A present but different post-publication set still fails, and the Portal
+# response is logged so the mismatch can be diagnosed.
+rm -f "${MOCK_STATE_DIR}"/* "${RECEIPT}" "${TEST_ROOT}/automatic-bundle.zip"
+: > "${GITHUB_OUTPUT}"
+export AFTER_PUBLISH_PURLS='["pkg:maven/ai.rapids/other@26.08.0"]'
+if run_publish 2> "${TEST_ROOT}/stderr"; then
+  echo 'a different post-publication package set must fail' >&2; exit 1
+fi
+grep -Fq 'pkg:maven/ai.rapids/other@26.08.0' "${TEST_ROOT}/stderr"
+if grep -Fq 'DEPLOYMENT_STATE=PUBLISHED' "${GITHUB_OUTPUT}"; then exit 1; fi
+unset AFTER_PUBLISH_PURLS AFTER_PUBLISH_STATE POLL_TIMEOUT_SEC
+rm -f "${RECEIPT}" "${TEST_ROOT}/automatic-bundle.zip"
+
 # Mixed JAR/POM-only bundles publish atomically and resume the same package set.
 POM_DIR="${TEST_ROOT}/signed/ai/rapids/relocated/26.08.0"
 mkdir -p "${POM_DIR}"
