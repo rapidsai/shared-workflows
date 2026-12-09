@@ -26,7 +26,7 @@ import sys
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-TOOLS = {"git", "docker", "bash", "python3"}
+TOOLS = {"git", "docker", "bash", "python3", "rattler-index"}
 KINDS = ("base", "notebooks")
 ARCHES = ("amd64", "arm64")
 INTEGRATION = "integration"
@@ -264,8 +264,8 @@ def prepare_context(root, train, source_inputs, channel, gha_tools, arch, cuda, 
     if len(outputs) != 1:
         raise ValueError("frozen integration recipe did not produce exactly one RAPIDS aggregate")
     shutil.copy2(outputs[0], channel / "noarch" / outputs[0].name)
-    # The indexer is installed by the caller; no public RAPIDS channels are used.
-    run(["python3", "-m", "conda_index", "--threads", "1", str(channel)], cwd=root)
+    # rattler-index is installed by the caller; no public RAPIDS channels are used.
+    run(["rattler-index", "fs", "--max-parallel", "1", str(channel)], cwd=root)
     shutil.copytree(channel, context / "candidate-channel", symlinks=False)
     for member in (context / "candidate-channel").rglob("*"):
         member.chmod(0o755 if member.is_dir() else 0o644)
