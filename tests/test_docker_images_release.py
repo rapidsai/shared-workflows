@@ -107,6 +107,18 @@ def test_the_shared_actions_revision_env_names_the_sha_the_action_is_pinned_to()
             assert s["env"]["RELEASE_CANDIDATE_SHARED_ACTIONS_REPOSITORY"] == "rapidsai/shared-actions"
 
 
+REUSE_ACTIONS_SHA = "026ed46f5f881e8075be554df66a9b5d3041d5d9"
+
+
+def test_every_shared_actions_step_uses_the_revision_that_keys_docker_rows():
+    shas = {
+        s["uses"].rsplit("@", 1)[1]
+        for _, s in all_steps()
+        if str(s.get("uses", "")).startswith("rapidsai/shared-actions/")
+    }
+    assert shas == {REUSE_ACTIONS_SHA}
+
+
 def test_every_checkout_that_names_a_ref_names_a_commit_the_caller_pinned():
     refs = {}
     for job_name, s in all_steps():
@@ -150,7 +162,14 @@ def test_build_rows_run_natively_per_architecture_over_the_callers_matrix():
 
 def test_the_caller_must_supply_the_frozen_identity_and_no_input_has_a_default():
     inputs = document()[True]["workflow_call"]["inputs"]
-    assert set(inputs) == {"candidate-matrix", "sha", "candidate-train-sha256", "rapids-version", "build-datetime"}
+    assert set(inputs) == {
+        "candidate-matrix",
+        "candidate-row-identity",
+        "sha",
+        "candidate-train-sha256",
+        "rapids-version",
+        "build-datetime",
+    }
     for name, spec in inputs.items():
         assert spec["required"] is True, name
         assert "default" not in spec, name
@@ -365,6 +384,7 @@ def test_build_steps_run_in_order_row_check_then_inputs_then_context_then_build_
         for name in (
             "row",
             "Prepare frozen candidate build inputs",
+            "row-reuse",
             "ghcr",
             "context",
             "args",
@@ -1135,3 +1155,43 @@ def test_an_environment_whose_train_owned_packages_all_came_from_the_private_cha
 def test_an_environment_with_a_public_or_altered_train_package_is_refused(label, records):
     with pytest.raises(ValueError):
         verifier.verify_environment(RECEIPTS, records)
+
+
+# ------------------------------------------------------------------------------------------------- reuse
+
+SKIP = "steps.row-reuse.outputs.reused != 'true'"
+FETCH = "candidate-row-reuse --fetch-payloads '*.oci-image.json' --into .release-candidate-artifacts/container"
+
+
+def test_a_row_is_keyed_on_the_callers_identity_and_its_own_matrix_row():
+    _, prepare = step("build", "Prepare frozen candidate build inputs")
+    assert prepare["with"]["row-entrypoint"] == "docker-images-build-release"
+    assert prepare["with"]["row-identity"] == "${{ inputs.candidate-row-identity }}"
+    assert prepare["with"]["row-matrix"] == "${{ toJSON(matrix) }}"
+
+
+def test_a_hit_recovers_the_image_record_into_the_directory_the_upload_reads():
+    index, reuse = step("build", "row-reuse")
+    assert index > step("build", "Prepare frozen candidate build inputs")[0]
+    assert reuse["if"] == "${{ env.RELEASE_CANDIDATE_ROW_REUSE_KEY != '' }}"
+    assert reuse["run"].strip() == FETCH
+    _, upload = step("build", "Upload the image record for the index job")
+    assert upload["with"]["path"] == ".release-candidate-artifacts/container/image-*.oci-image.json"
+    assert upload["with"]["if-no-files-found"] == "error"
+
+
+def test_a_hit_skips_every_step_that_builds_pushes_or_publishes_but_still_uploads_the_record():
+    steps = job("build")["steps"]
+    first = step("build", "row-reuse")[0]
+    for later in steps[first + 1 :]:
+        if later.get("name") == "Upload the image record for the index job":
+            assert "if" not in later
+            continue
+        assert SKIP in later.get("if", ""), later.get("name") or later["uses"]
+
+
+def test_the_checks_before_the_hit_still_run_for_a_reused_row():
+    steps = job("build")["steps"]
+    for earlier in steps[: step("build", "row-reuse")[0]]:
+        assert "row-reuse" not in earlier.get("if", ""), earlier.get("name")
+    assert step("build", "row")[0] < step("build", "row-reuse")[0]
