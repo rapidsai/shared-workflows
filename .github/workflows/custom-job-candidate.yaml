@@ -129,6 +129,26 @@ on:
         default: ''
         type: string
         required: false
+      package-escrow-bucket:
+        description: "Package escrow S3 bucket. Set with package-escrow-region and package-escrow-snapshot (all three or none) to resolve conda and PyPI packages from the escrow instead of the public indexes."
+        required: false
+        type: string
+        default: ""
+      package-escrow-region:
+        description: "AWS region of the package escrow bucket; see package-escrow-bucket."
+        required: false
+        type: string
+        default: ""
+      package-escrow-snapshot:
+        description: "Package escrow snapshot id recorded in the release train; see package-escrow-bucket."
+        required: false
+        type: string
+        default: ""
+      package-escrow-channels:
+        description: "Space-separated conda channels redirected to the escrow when it is enabled."
+        required: false
+        type: string
+        default: conda-forge
       candidate-train-sha256:
         description: "Canonical SHA-256 of the release train; required for release-candidate builds."
         type: string
@@ -301,6 +321,10 @@ jobs:
         if: ${{ (inputs.candidate-docs || inputs.candidate-dependency-family != '') }}
         uses: rapidsai/shared-actions/release-candidate-dependencies@026ed46f5f881e8075be554df66a9b5d3041d5d9
         with:
+          package-escrow-bucket: ${{ inputs.package-escrow-bucket }}
+          package-escrow-region: ${{ inputs.package-escrow-region }}
+          package-escrow-snapshot: ${{ inputs.package-escrow-snapshot }}
+          package-escrow-channels: ${{ inputs.package-escrow-channels }}
           producer-repository: ${{ inputs.candidate-producer-repository-id != '' && inputs.repo || '' }}
           producer-sha: ${{ inputs.candidate-producer-repository-id != '' && (inputs.sha || github.sha) || '' }}
           candidate-train-sha256: ${{ inputs.candidate-train-sha256 || steps.candidate-context.outputs.train-sha256 }}

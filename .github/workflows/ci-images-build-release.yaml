@@ -42,6 +42,26 @@ on:
         description: "Full ci-imgs commit SHA the train builds."
         required: true
         type: string
+      package-escrow-bucket:
+        description: "Package escrow S3 bucket. Set with package-escrow-region and package-escrow-snapshot (all three or none) to resolve conda and PyPI packages from the escrow instead of the public indexes."
+        required: false
+        type: string
+        default: ""
+      package-escrow-region:
+        description: "AWS region of the package escrow bucket; see package-escrow-bucket."
+        required: false
+        type: string
+        default: ""
+      package-escrow-snapshot:
+        description: "Package escrow snapshot id recorded in the release train; see package-escrow-bucket."
+        required: false
+        type: string
+        default: ""
+      package-escrow-channels:
+        description: "Space-separated conda channels redirected to the escrow when it is enabled."
+        required: false
+        type: string
+        default: conda-forge
       candidate-train-sha256:
         description: "Canonical SHA-256 of the release train."
         required: true
@@ -180,6 +200,10 @@ jobs:
           RELEASE_CANDIDATE_SHARED_ACTIONS_REPOSITORY: rapidsai/shared-actions
           RELEASE_CANDIDATE_SHARED_ACTIONS_REVISION: '026ed46f5f881e8075be554df66a9b5d3041d5d9'
         with:
+          package-escrow-bucket: ${{ inputs.package-escrow-bucket }}
+          package-escrow-region: ${{ inputs.package-escrow-region }}
+          package-escrow-snapshot: ${{ inputs.package-escrow-snapshot }}
+          package-escrow-channels: ${{ inputs.package-escrow-channels }}
           producer-repository: rapidsai/ci-imgs
           producer-sha: ${{ inputs.sha }}
           candidate-train-sha256: ${{ inputs.candidate-train-sha256 }}

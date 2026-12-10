@@ -122,6 +122,26 @@ on:
         default: true
         required: false
         description: "One of [true, false], true if artifacts should be uploaded to GitHub's artifact store"
+      package-escrow-bucket:
+        description: "Package escrow S3 bucket. Set with package-escrow-region and package-escrow-snapshot (all three or none) to resolve conda and PyPI packages from the escrow instead of the public indexes."
+        required: false
+        type: string
+        default: ""
+      package-escrow-region:
+        description: "AWS region of the package escrow bucket; see package-escrow-bucket."
+        required: false
+        type: string
+        default: ""
+      package-escrow-snapshot:
+        description: "Package escrow snapshot id recorded in the release train; see package-escrow-bucket."
+        required: false
+        type: string
+        default: ""
+      package-escrow-channels:
+        description: "Space-separated conda channels redirected to the escrow when it is enabled."
+        required: false
+        type: string
+        default: conda-forge
       candidate-train-sha256:
         description: "Canonical SHA-256 of the release train; the gate step refuses anything but 64 lowercase hex characters."
         required: true
@@ -335,6 +355,10 @@ jobs:
       - name: Prepare candidate dependencies and build policy
         uses: rapidsai/shared-actions/release-candidate-dependencies@026ed46f5f881e8075be554df66a9b5d3041d5d9
         with:
+          package-escrow-bucket: ${{ inputs.package-escrow-bucket }}
+          package-escrow-region: ${{ inputs.package-escrow-region }}
+          package-escrow-snapshot: ${{ inputs.package-escrow-snapshot }}
+          package-escrow-channels: ${{ inputs.package-escrow-channels }}
           row-entrypoint: wheels-build-release
           row-identity: ${{ inputs.candidate-row-identity }}
           producer-repository: ${{ inputs.repo }}

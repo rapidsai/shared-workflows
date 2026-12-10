@@ -174,6 +174,10 @@ def test_the_caller_must_supply_the_frozen_identity_and_no_input_has_a_default()
         "candidate-row-identity",
         "sha",
         "candidate-train-sha256",
+        "package-escrow-bucket",
+        "package-escrow-region",
+        "package-escrow-snapshot",
+        "package-escrow-channels",
         "rapids-version",
         "build-datetime",
     }
