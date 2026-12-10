@@ -126,6 +126,26 @@ on:
         default: ''
         type: string
         required: false
+      package-escrow-bucket:
+        description: "Package escrow S3 bucket. Set with package-escrow-region and package-escrow-snapshot (all three or none) to resolve conda and PyPI packages from the escrow instead of the public indexes."
+        required: false
+        type: string
+        default: ""
+      package-escrow-region:
+        description: "AWS region of the package escrow bucket; see package-escrow-bucket."
+        required: false
+        type: string
+        default: ""
+      package-escrow-snapshot:
+        description: "Package escrow snapshot id recorded in the release train; see package-escrow-bucket."
+        required: false
+        type: string
+        default: ""
+      package-escrow-channels:
+        description: "Space-separated conda channels redirected to the escrow when it is enabled."
+        required: false
+        type: string
+        default: conda-forge
       candidate-train-sha256:
         description: "Canonical SHA-256 of the release train; required for release-candidate builds."
         type: string
@@ -285,6 +305,10 @@ jobs:
     if: ${{ needs.validate.outputs.run-candidate == 'true' }}
     uses: $/.github/workflows/custom-job-candidate.yaml
     with:
+      package-escrow-bucket: ${{ inputs.package-escrow-bucket }}
+      package-escrow-region: ${{ inputs.package-escrow-region }}
+      package-escrow-snapshot: ${{ inputs.package-escrow-snapshot }}
+      package-escrow-channels: ${{ inputs.package-escrow-channels }}
       branch: ${{ inputs.branch }}
       date: ${{ inputs.date }}
       sha: ${{ inputs.sha }}
