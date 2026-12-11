@@ -234,7 +234,7 @@ jobs:
           persist-credentials: false
       - name: Setup caller cache
         if: ${{ needs.policy.outputs.caller-cache == 'true' }}
-        uses: rapidsai/shared-actions/setup-caller-cache@64beb10e5664b259fcb2056eac1a92790b1d1182
+        uses: rapidsai/shared-actions/setup-caller-cache@20cd197d381cede1025d7fa434c4a0d5ad749b77
         with:
           cache-paths: ${{ inputs.cache-paths }}
           cache-key-prefix: ${{ inputs.cache-key-prefix }}
@@ -274,7 +274,7 @@ jobs:
       - name: Resolve controller-bound candidate metadata
         id: candidate-context
         if: ${{ inputs.candidate-train-sha256 == '' }}
-        uses: rapidsai/shared-actions/release-candidate-context@64beb10e5664b259fcb2056eac1a92790b1d1182
+        uses: rapidsai/shared-actions/release-candidate-context@20cd197d381cede1025d7fa434c4a0d5ad749b77
         with:
           producer-repository: ${{ inputs.candidate-producer-repository-id != '' && inputs.repo || '' }}
           producer-repository-id: ${{ inputs.candidate-producer-repository-id }}
@@ -288,7 +288,7 @@ jobs:
           repository: ${{ inputs.repo || github.repository }}
           source-sha: ${{ env.RAPIDS_SHA }}
       - name: Prepare candidate dependencies and build policy
-        uses: rapidsai/shared-actions/release-candidate-dependencies@64beb10e5664b259fcb2056eac1a92790b1d1182
+        uses: rapidsai/shared-actions/release-candidate-dependencies@20cd197d381cede1025d7fa434c4a0d5ad749b77
         with:
           package-escrow-bucket: ${{ inputs.package-escrow-bucket }}
           package-escrow-region: ${{ inputs.package-escrow-region }}
@@ -308,7 +308,7 @@ jobs:
       # without the token the build's sccache client cannot authenticate.
       - name: Setup sccache-dist
         if: ${{ env.RAPIDS_RELEASE_CANDIDATE_SCCACHE == 'true' }}
-        uses: rapidsai/shared-actions/setup-sccache-dist@64beb10e5664b259fcb2056eac1a92790b1d1182
+        uses: rapidsai/shared-actions/setup-sccache-dist@20cd197d381cede1025d7fa434c4a0d5ad749b77
         with:
           log-file: "${{ env.RAPIDS_ARTIFACTS_DIR }}/sccache.log"
           request-timeout: ${{ inputs.sccache-dist-request-timeout }}
@@ -405,7 +405,7 @@ jobs:
           fi
           echo "name=${BASH_REMATCH[1]}" >> "${GITHUB_OUTPUT}"
       - name: Create Conda release catalog companion
-        uses: rapidsai/shared-actions/release-catalog-dispatch@64beb10e5664b259fcb2056eac1a92790b1d1182
+        uses: rapidsai/shared-actions/release-catalog-dispatch@20cd197d381cede1025d7fa434c4a0d5ad749b77
         with:
           producer-repository: ${{ inputs.candidate-producer-repository-id != '' && inputs.repo || '' }}
           config: >-
@@ -423,4 +423,4 @@ jobs:
       # a no-op when the escrow is off.
       - name: Report what this job took from the package escrow
         if: ${{ !cancelled() }}
-        uses: rapidsai/shared-actions/package-escrow-proxy/report@64beb10e5664b259fcb2056eac1a92790b1d1182
+        uses: rapidsai/shared-actions/package-escrow-proxy/report@20cd197d381cede1025d7fa434c4a0d5ad749b77
