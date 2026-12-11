@@ -1202,3 +1202,29 @@ def test_the_checks_before_the_hit_still_run_for_a_reused_row():
     for earlier in steps[: step("build", "row-reuse")[0]]:
         assert "row-reuse" not in earlier.get("if", ""), earlier.get("name")
     assert step("build", "row")[0] < step("build", "row-reuse")[0]
+
+
+def test_the_aggregate_builds_integrations_recipe_without_a_variant_file_integration_no_longer_has():
+    # integration #884 (2026-11-19) removed conda/recipes/versions.yaml; its own ci/build_python.sh passes no
+    # --variant-config. Naming the file failed every row of 26.12 candidate build 48677067200.
+    text = candidate.aggregate_dockerfile("25.3.1-0", "26.12.00", "13.4.3", "202612110100", "arm64")
+    assert "--variant-config" not in text
+    assert "versions.yaml" not in text
+    assert "rattler-build build --experimental --recipe conda/recipes/rapids --channel /channel" in text
+    assert "--host-platform linux-aarch64" in text
+    assert "RAPIDS_CUDA_VERSION=13.4.3" in text
+    assert text.startswith("FROM condaforge/miniforge3:25.3.1-0 AS aggregate\n")
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [{"miniforge": "25.3;rm"}, {"version": "26.12 00"}, {"datetime": "2026"}, {"arch": "riscv64"}],
+)
+def test_an_invalid_aggregate_input_is_refused(overrides):
+    values = {"miniforge": "25.3.1-0", "version": "26.12.00", "cuda": "13.4.3", "datetime": "202612110100"}
+    values["arch"] = "amd64"
+    values.update(overrides)
+    with pytest.raises(ValueError):
+        candidate.aggregate_dockerfile(
+            values["miniforge"], values["version"], values["cuda"], values["datetime"], values["arch"]
+        )

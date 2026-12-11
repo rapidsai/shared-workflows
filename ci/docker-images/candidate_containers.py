@@ -213,6 +213,31 @@ def validated_sources(train, source_inputs):
     return sources
 
 
+def aggregate_dockerfile(miniforge, version, cuda, datetime_string, arch):
+    """Build integration's rapids metapackage from the train's channel, as integration's ci/build_python.sh does.
+
+    integration has had no conda/recipes/versions.yaml since #884, so no variant file is named.
+    """
+    if not re.fullmatch(r"[0-9A-Za-z.-]+", miniforge) or not re.fullmatch(r"[0-9A-Za-z.]+", version):
+        raise ValueError("invalid frozen aggregate build version")
+    if not re.fullmatch(r"[0-9]+(\.[0-9]+)*", cuda):
+        raise ValueError("invalid aggregate CUDA version")
+    if not re.fullmatch(r"[0-9]{12}", datetime_string):
+        raise ValueError("aggregate build datetime must match the declared build input")
+    host_platforms = {"amd64": "linux-64", "arm64": "linux-aarch64"}
+    if arch not in host_platforms:
+        raise ValueError(f"unsupported aggregate architecture {arch!r}")
+    return (
+        f"FROM condaforge/miniforge3:{miniforge} AS aggregate\n"
+        "COPY integration /source\nCOPY channel /channel\nWORKDIR /source\n"
+        f"ENV RAPIDS_PACKAGE_VERSION={version} RAPIDS_CUDA_VERSION={cuda} RAPIDS_DATETIME_STRING={datetime_string}\n"
+        "RUN conda install -y --override-channels -c conda-forge rattler-build=0.76.1 && "
+        "rattler-build build --experimental --recipe conda/recipes/rapids "
+        f"--channel /channel --channel conda-forge --host-platform {host_platforms[arch]} --test skip --output-dir /out\n"
+        "FROM scratch\nCOPY --from=aggregate /out/noarch /noarch\n"
+    )
+
+
 def prepare_context(root, train, source_inputs, channel, gha_tools, arch, cuda, kind, datetime_string):
     """Build the `rapids` metapackage from the frozen integration source and stage the candidate image context."""
     import yaml  # only the build row needs it; the plan and index jobs run on a bare Python
@@ -232,20 +257,7 @@ def prepare_context(root, train, source_inputs, channel, gha_tools, arch, cuda, 
     shutil.copytree(channel, aggregate / "channel", symlinks=False)
     version = train["version_contract"]["package_versions"]["conda"]
     miniforge = str(yaml.safe_load((root / "versions.yaml").read_text())["MINIFORGE_VER"])
-    if not re.fullmatch(r"[0-9A-Za-z.-]+", miniforge) or not re.fullmatch(r"[0-9A-Za-z.]+", version):
-        raise ValueError("invalid frozen aggregate build version")
-    if not re.fullmatch(r"[0-9]{12}", datetime_string):
-        raise ValueError("aggregate build datetime must match the declared build input")
-    host_platform = "linux-64" if arch == "amd64" else "linux-aarch64"
-    (aggregate / "Dockerfile").write_text(
-        f"FROM condaforge/miniforge3:{miniforge} AS aggregate\n"
-        "COPY integration /source\nCOPY channel /channel\nWORKDIR /source\n"
-        f"ENV RAPIDS_PACKAGE_VERSION={version} RAPIDS_CUDA_VERSION={cuda} RAPIDS_DATETIME_STRING={datetime_string}\n"
-        "RUN conda install -y --override-channels -c conda-forge rattler-build=0.76.1 && "
-        "rattler-build build --experimental --recipe conda/recipes/rapids --variant-config conda/recipes/versions.yaml "
-        f"--channel /channel --channel conda-forge --host-platform {host_platform} --test skip --output-dir /out\n"
-        "FROM scratch\nCOPY --from=aggregate /out/noarch /noarch\n"
-    )
+    (aggregate / "Dockerfile").write_text(aggregate_dockerfile(miniforge, version, cuda, datetime_string, arch))
     run(
         [
             "docker",
