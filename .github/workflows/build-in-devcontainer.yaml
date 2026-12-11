@@ -49,28 +49,25 @@ on:
           See https://github.com/rapidsai/devcontainers for details.
         type: string
         required: true
+    secrets:
       extra-repo-deploy-key:
-        description: |
-          The NAME (not value) of a GitHub secret in the calling repo, containing a repo deploy key.
-          This is here to allow the use of additional private repos in runs of this workflow.
         required: false
-        type: string
-        default: ''
+        description: |
+          Deploy key for 'extra-repo' (the key itself, not a secret name).
+          This is here to allow the use of additional private repos in runs of this workflow.
+          Must be passed explicitly by the caller (this workflow cannot look up caller secrets by name).
       extra-repo-deploy-key-2:
+        required: false
         description: |
-          The NAME (not value) of a GitHub secret in the calling repo, containing a repo deploy key.
+          Deploy key for another 'extra-repo' (the key itself, not a secret name).
           This is here to allow the use of additional private repos in runs of this workflow.
-        required: false
-        type: string
-        default: ''
+          Must be passed explicitly by the caller (this workflow cannot look up caller secrets by name).
       rapids-aux-secret-1:
-        description: |
-          The NAME (not value) of a GitHub secret in the calling repo.
-          This allows callers of the workflow to make a single secret available in the devcontainer's
-          environment, via environment variable `RAPIDS_AUX_SECRET_1`.
         required: false
-        type: string
-        default: ''
+        description: |
+          Secret value made available in the job's environment via environment variable
+          `RAPIDS_AUX_SECRET_1`.
+          Must be passed explicitly by the caller (this workflow cannot look up caller secrets by name).
 
 permissions:
   actions: read
@@ -169,19 +166,19 @@ jobs:
             AWS_ACCESS_KEY_ID=${{ env.AWS_ACCESS_KEY_ID }}
             AWS_SESSION_TOKEN=${{ env.AWS_SESSION_TOKEN }}
             AWS_SECRET_ACCESS_KEY=${{ env.AWS_SECRET_ACCESS_KEY }}
-            RAPIDS_AUX_SECRET_1=${{ inputs.rapids-aux-secret-1 != '' && secrets[inputs.rapids-aux-secret-1] || '' }}
+            RAPIDS_AUX_SECRET_1=${{ secrets.rapids-aux-secret-1 }}
             ${{ inputs.env }}
           runCmd: |
             set -euo pipefail;
 
-            if test -n '${{ inputs.extra-repo-deploy-key }}' \
-            || test -n '${{ inputs.extra-repo-deploy-key-2 }}'; then
+            if test '${{ secrets.extra-repo-deploy-key != '' }}' = true \
+            || test '${{ secrets.extra-repo-deploy-key-2 != '' }}' = true; then
               if ! pgrep ssh-agent >/dev/null 2>&1; then eval "$(ssh-agent -s)"; fi;
-              if test -n '${{ inputs.extra-repo-deploy-key }}'; then
-                ssh-add - <<< '${{ secrets[inputs.extra-repo-deploy-key] }}';
+              if test '${{ secrets.extra-repo-deploy-key != '' }}' = true; then
+                ssh-add - <<< '${{ secrets.extra-repo-deploy-key }}';
               fi
-              if test -n '${{ inputs.extra-repo-deploy-key-2 }}'; then
-                ssh-add - <<< '${{ secrets[inputs.extra-repo-deploy-key-2] }}';
+              if test '${{ secrets.extra-repo-deploy-key-2 != '' }}' = true; then
+                ssh-add - <<< '${{ secrets.extra-repo-deploy-key-2 }}';
               fi
               devcontainer-utils-init-ssh-deploy-keys || true;
             fi
