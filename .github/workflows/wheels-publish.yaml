@@ -134,7 +134,7 @@ jobs:
             'anaconda-client>=1.13.1'
 
       - name: Standardize repository information
-        uses: rapidsai/shared-actions/rapids-github-info@3b46986ace2abe47d89d63c46fc98e6d832e0f8a
+        uses: rapidsai/shared-actions/rapids-github-info@64beb10e5664b259fcb2056eac1a92790b1d1182
         with:
           repo: ${{ inputs.repo }}
           branch: ${{ inputs.branch }}

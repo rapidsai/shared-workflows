@@ -24,7 +24,7 @@
 # record (checked against its artifact index), skips every build, push and catalog step, and still uploads that record,
 # so the `index` job reads the same record either way and checks the earlier image in GHCR by digest. The reuse plan job
 # that decides rows before they start is not wired for docker: its rows reuse in-row only. Needs shared-actions at
-# 026ed46 (Key rapidsai/docker image rows for reuse) or later; the pins name 3b46986, which adds the escrow report.
+# 026ed46 (Key rapidsai/docker image rows for reuse) or later; the pins name 64beb10, which adds the escrow report and receipt.
 on:
   workflow_call:
     inputs:
@@ -207,10 +207,10 @@ jobs:
             exit 1
           fi
       - name: Prepare frozen candidate build inputs
-        uses: rapidsai/shared-actions/release-candidate-dependencies@3b46986ace2abe47d89d63c46fc98e6d832e0f8a # claude/docker-row-reuse
+        uses: rapidsai/shared-actions/release-candidate-dependencies@64beb10e5664b259fcb2056eac1a92790b1d1182 # claude/docker-row-reuse
         env:
           RELEASE_CANDIDATE_SHARED_ACTIONS_REPOSITORY: rapidsai/shared-actions
-          RELEASE_CANDIDATE_SHARED_ACTIONS_REVISION: '3b46986ace2abe47d89d63c46fc98e6d832e0f8a'
+          RELEASE_CANDIDATE_SHARED_ACTIONS_REVISION: '64beb10e5664b259fcb2056eac1a92790b1d1182'
         with:
           package-escrow-bucket: ${{ inputs.package-escrow-bucket }}
           package-escrow-region: ${{ inputs.package-escrow-region }}
@@ -403,7 +403,7 @@ jobs:
           role-to-assume: arn:aws:iam::279114543810:role/gha-oidc-rc-release-build
       - name: Publish run-bound private image catalog
         if: ${{ steps.row-reuse.outputs.reused != 'true' }}
-        uses: rapidsai/shared-actions/release-catalog-dispatch@3b46986ace2abe47d89d63c46fc98e6d832e0f8a # claude/docker-row-reuse
+        uses: rapidsai/shared-actions/release-catalog-dispatch@64beb10e5664b259fcb2056eac1a92790b1d1182 # claude/docker-row-reuse
         with:
           producer-repository: rapidsai/docker
           config: >-
@@ -420,7 +420,7 @@ jobs:
       # a successful build: this file allows no failure-path condition (see its index job).
       - name: Report what this job took from the package escrow
         if: ${{ steps.row-reuse.outputs.reused != 'true' }}
-        uses: rapidsai/shared-actions/package-escrow-proxy/report@3b46986ace2abe47d89d63c46fc98e6d832e0f8a # claude/docker-row-reuse
+        uses: rapidsai/shared-actions/package-escrow-proxy/report@64beb10e5664b259fcb2056eac1a92790b1d1182 # claude/docker-row-reuse
 
   index:
     name: index ${{ matrix.KIND }}, CUDA ${{ matrix.CUDA_VER }}
@@ -646,7 +646,7 @@ jobs:
           role-duration-seconds: 3600
           role-to-assume: arn:aws:iam::279114543810:role/gha-oidc-rc-release-build
       - name: Publish run-bound private index catalog
-        uses: rapidsai/shared-actions/release-catalog-dispatch@3b46986ace2abe47d89d63c46fc98e6d832e0f8a # claude/docker-row-reuse
+        uses: rapidsai/shared-actions/release-catalog-dispatch@64beb10e5664b259fcb2056eac1a92790b1d1182 # claude/docker-row-reuse
         with:
           producer-repository: rapidsai/docker
           config: >-
