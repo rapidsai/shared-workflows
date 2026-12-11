@@ -1074,7 +1074,7 @@ METADATA = {"repository": "rapidsai/rapids-metadata", "revision": "3" * 40}
 
 
 def test_the_candidate_dockerfile_installs_pinned_tooling_and_verifies_every_target_without_keeping_the_channel():
-    text = candidate.candidate_dockerfile(UPSTREAM, DFG, METADATA)
+    text = candidate.candidate_dockerfile(UPSTREAM, DFG, METADATA, "26.12")
     assert f"rapids-metadata @ git+https://github.com/rapidsai/rapids-metadata.git@{'3' * 40}" in text
     assert (
         f"rapids-dependency-file-generator @ git+https://github.com/rapidsai/dependency-file-generator.git@{'2' * 40}"
@@ -1097,7 +1097,33 @@ def test_the_candidate_dockerfile_installs_pinned_tooling_and_verifies_every_tar
 )
 def test_a_dockerfile_that_lost_a_reviewed_statement_is_refused_not_built_unverified(statement):
     with pytest.raises(ValueError, match="reviewed statement"):
-        candidate.candidate_dockerfile(UPSTREAM.replace(statement, "# gone"), DFG, METADATA)
+        candidate.candidate_dockerfile(UPSTREAM.replace(statement, "# gone"), DFG, METADATA, "26.12")
+
+
+def test_a_release_branch_dockerfile_for_the_trains_version_is_built_with_its_branch_unchanged():
+    # docker's release/26.12 says so in its Dockerfile; candidate builds freeze that branch, not main.
+    upstream = UPSTREAM.replace('ARG RAPIDS_BRANCH="main"', 'ARG RAPIDS_BRANCH="release/26.12"')
+    text = candidate.candidate_dockerfile(upstream, DFG, METADATA, "26.12")
+    assert 'ARG RAPIDS_BRANCH="release/26.12"\nENV RAPIDS_RELEASE_CANDIDATE=1\n' in text
+
+
+@pytest.mark.parametrize(
+    "branch",
+    [
+        'ARG RAPIDS_BRANCH="release/27.02"',
+        'ARG RAPIDS_BRANCH="release/26.12-hotfix"',
+        'ARG RAPIDS_BRANCH="feature"',
+        'ARG RAPIDS_BRANCH="main"\nARG RAPIDS_BRANCH="release/26.12"',
+    ],
+)
+def test_a_branch_statement_for_another_version_or_repeated_is_refused(branch):
+    with pytest.raises(ValueError, match="reviewed statement"):
+        candidate.candidate_dockerfile(UPSTREAM.replace('ARG RAPIDS_BRANCH="main"', branch), DFG, METADATA, "26.12")
+
+
+def test_an_invalid_container_version_is_refused_before_matching_a_branch():
+    with pytest.raises(ValueError, match="invalid frozen container version"):
+        candidate.candidate_dockerfile(UPSTREAM, DFG, METADATA, "26.12|.*")
 
 
 def write_channel(tmp_path, packages):

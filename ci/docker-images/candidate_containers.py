@@ -143,12 +143,15 @@ def replace_once(source, before, after):
     return source.replace(before, after, 1)
 
 
-def candidate_dockerfile(source, dfg_source, metadata_source):
+def candidate_dockerfile(source, dfg_source, metadata_source, version):
     """Inject a private channel and verification without changing docker's public Dockerfile.
 
     Every statement the hooks anchor on must occur exactly once; a Dockerfile that moved on is refused rather than
-    built without the verification.
+    built without the verification. docker names its own branch: main, or release/<version> once the train's branch
+    is cut; a release branch for any other version is refused.
     """
+    if not VERSION.fullmatch(version):
+        raise ValueError("invalid frozen container version")
     injection = (
         "COPY candidate-package-receipts.json /candidate-package-receipts.json\n"
         "COPY scripts/verify-candidate-environment.py /verify-candidate-environment.py\n"
@@ -156,9 +159,13 @@ def candidate_dockerfile(source, dfg_source, metadata_source):
     if "COPY condarc /" not in source:
         raise ValueError("candidate Dockerfile requires one reviewed statement: COPY condarc /")
     source = source.replace("COPY condarc /", injection + "COPY condarc /")
-    source = replace_once(
-        source, 'ARG RAPIDS_BRANCH="main"', 'ARG RAPIDS_BRANCH="main"\nENV RAPIDS_RELEASE_CANDIDATE=1'
-    )
+    branch = re.compile(rf'^ARG RAPIDS_BRANCH="(?:main|release/{re.escape(version)})"$', re.MULTILINE)
+    statements = branch.findall(source)
+    if len(re.findall(r"^ARG RAPIDS_BRANCH=", source, flags=re.MULTILINE)) != 1 or len(statements) != 1:
+        raise ValueError(
+            f'candidate Dockerfile requires one reviewed statement: ARG RAPIDS_BRANCH="main|release/{version}"'
+        )
+    source = replace_once(source, statements[0], statements[0] + "\nENV RAPIDS_RELEASE_CANDIDATE=1")
     source = replace_once(
         source,
         "COPY notebooks.sh /notebooks.sh",
@@ -311,7 +318,10 @@ def prepare_context(root, train, source_inputs, channel, gha_tools, arch, cuda, 
     receipts = package_receipts(channel, owned, ["rapids", "rapids-cli"])
     (context / "candidate-package-receipts.json").write_text(json.dumps(receipts, sort_keys=True) + "\n")
     text = candidate_dockerfile(
-        (root / "Dockerfile").read_text(), sources["dependency-file-generator"], sources["rapids-metadata"]
+        (root / "Dockerfile").read_text(),
+        sources["dependency-file-generator"],
+        sources["rapids-metadata"],
+        train["version_contract"]["package_versions"]["container"],
     )
     text = re.sub(r"^(FROM .+)$", r"\1\nCOPY candidate-gha-tools /candidate-gha-tools", text, flags=re.MULTILINE)
     (work / "candidate.Dockerfile").write_text(text)
