@@ -56,3 +56,47 @@ def test_dispatch_wrappers_forward_the_escrow_inputs_to_candidate_builds_only(fa
         assert name in document[True]["workflow_call"]["inputs"]
         assert document["jobs"]["candidate"]["with"][name] == f"${{{{ inputs.{name} }}}}"
         assert name not in document["jobs"]["ci"]["with"]
+
+
+REPORT = "rapidsai/shared-actions/package-escrow-proxy/report@"
+
+
+def _dependency_jobs(document):
+    for name, job in document["jobs"].items():
+        steps = job.get("steps", [])
+        if any(str(step.get("uses", "")).startswith("rapidsai/shared-actions/release-candidate-dependencies@") for step in steps):
+            yield name, steps
+
+
+REUSED = "steps.row-reuse.outputs.reused != 'true'"
+
+
+def _is_sccache_check(step):
+    return str(step.get("uses", "")).endswith("/release-sccache-stats") and step.get("with") == {"mode": "check"}
+
+
+@pytest.mark.parametrize("path", _dependency_workflows(), ids=lambda path: path.name)
+def test_every_dependency_job_ends_by_reporting_what_it_took_from_the_escrow(path):
+    # A row that served the escrow shows its snapshot, the packages it took and any the snapshot lacked; in a row
+    # without the escrow the report action does nothing. Only the sccache check (which must stay last) follows it.
+    for job, steps in _dependency_jobs(yaml.safe_load(path.read_text())):
+        reports = [step for step in steps if str(step.get("uses", "")).startswith(REPORT)]
+        assert len(reports) == 1, f"{path.name}:{job}"
+        after = steps[steps.index(reports[0]) + 1 :]
+        assert all(_is_sccache_check(step) for step in after), f"{path.name}:{job} must report last"
+        pins = {
+            step["uses"].split("@")[1]
+            for step in steps
+            if str(step.get("uses", "")).startswith("rapidsai/shared-actions/release-candidate-dependencies@")
+        }
+        assert pins == {reports[0]["uses"].split("@")[1]}, f"{path.name}:{job}"
+        reused = any(step.get("id") == "row-reuse" for step in steps)
+        if path.name == "docker-images-build-release.yaml":
+            # That file allows no failure-path condition, so its rows report only after a successful build.
+            expected = f"${{{{ {REUSED} }}}}"
+        elif reused:
+            # A failed build still reports (its refused packages are the clue); a reused row installed nothing.
+            expected = f"${{{{ (!cancelled()) && {REUSED} }}}}"
+        else:
+            expected = "${{ !cancelled() }}"
+        assert reports[0]["if"] == expected, f"{path.name}:{job}"

@@ -283,7 +283,7 @@ jobs:
             exit 1
           fi
       - name: Prepare candidate dependencies and build policy
-        uses: rapidsai/shared-actions/release-candidate-dependencies@026ed46f5f881e8075be554df66a9b5d3041d5d9
+        uses: rapidsai/shared-actions/release-candidate-dependencies@3b46986ace2abe47d89d63c46fc98e6d832e0f8a
         with:
           package-escrow-bucket: ${{ inputs.package-escrow-bucket }}
           package-escrow-region: ${{ inputs.package-escrow-region }}
@@ -306,7 +306,7 @@ jobs:
         run: candidate-row-reuse
       - name: Serve the script's same-run Maven downloads from the local Maven repository
         if: ${{ (inputs.maven-downloads != '') && steps.row-reuse.outputs.reused != 'true' }}
-        uses: rapidsai/shared-actions/release-candidate-maven@026ed46f5f881e8075be554df66a9b5d3041d5d9
+        uses: rapidsai/shared-actions/release-candidate-maven@3b46986ace2abe47d89d63c46fc98e6d832e0f8a
         with:
           operation: install-download-shim
           downloads: ${{ inputs.maven-downloads }}
@@ -316,7 +316,7 @@ jobs:
       # without the token the build's sccache client cannot authenticate.
       - name: Setup sccache-dist
         if: ${{ (env.RAPIDS_RELEASE_CANDIDATE_SCCACHE == 'true') && steps.row-reuse.outputs.reused != 'true' }}
-        uses: rapidsai/shared-actions/setup-sccache-dist@026ed46f5f881e8075be554df66a9b5d3041d5d9
+        uses: rapidsai/shared-actions/setup-sccache-dist@3b46986ace2abe47d89d63c46fc98e6d832e0f8a
         with:
           log-file: "${{ env.RAPIDS_ARTIFACTS_DIR }}/sccache.log"
           request-timeout: ${{ inputs.sccache-dist-request-timeout }}
@@ -360,7 +360,7 @@ jobs:
       - name: Package the Maven build for the release catalog
         if: ${{ steps.row-reuse.outputs.reused != 'true' }}
         id: package
-        uses: rapidsai/shared-actions/release-candidate-maven@026ed46f5f881e8075be554df66a9b5d3041d5d9
+        uses: rapidsai/shared-actions/release-candidate-maven@3b46986ace2abe47d89d63c46fc98e6d832e0f8a
         with:
           operation: package
           package: ${{ inputs.maven-package }}
@@ -387,7 +387,7 @@ jobs:
           role-to-assume: arn:aws:iam::279114543810:role/gha-oidc-rc-release-build
       - name: Create Maven release catalog companion
         if: ${{ steps.row-reuse.outputs.reused != 'true' }}
-        uses: rapidsai/shared-actions/release-catalog-dispatch@026ed46f5f881e8075be554df66a9b5d3041d5d9
+        uses: rapidsai/shared-actions/release-catalog-dispatch@3b46986ace2abe47d89d63c46fc98e6d832e0f8a
         with:
           producer-repository: ${{ inputs.repo }}
           config: ${{ steps.package.outputs.config }}
@@ -398,6 +398,11 @@ jobs:
           candidate-matrix-arch: ${{ matrix.ARCH }}
           candidate-matrix-cuda-version: ${{ matrix.CUDA_VER }}
           candidate-matrix-python-version: ${{ matrix.PY_VER }}
+      # Names the escrow snapshot and what this row took from it, failed build included (refused packages are listed);
+      # a no-op when the escrow is off.
+      - name: Report what this job took from the package escrow
+        if: ${{ (!cancelled()) && steps.row-reuse.outputs.reused != 'true' }}
+        uses: rapidsai/shared-actions/package-escrow-proxy/report@3b46986ace2abe47d89d63c46fc98e6d832e0f8a
       # Last, so the row's outputs are uploaded and cataloged first and a failure here loses no work.
       - name: Fail on sccache cache errors in this build
         if: ${{ (env.RAPIDS_RELEASE_CANDIDATE_SCCACHE == 'true') && steps.row-reuse.outputs.reused != 'true' }}

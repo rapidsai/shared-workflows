@@ -268,7 +268,7 @@ jobs:
       - name: Resolve controller-bound candidate metadata
         id: candidate-context
         if: ${{ inputs.candidate-train-sha256 == '' }}
-        uses: rapidsai/shared-actions/release-candidate-context@026ed46f5f881e8075be554df66a9b5d3041d5d9
+        uses: rapidsai/shared-actions/release-candidate-context@3b46986ace2abe47d89d63c46fc98e6d832e0f8a
         with:
           producer-repository: ${{ inputs.candidate-producer-repository-id != '' && inputs.repo || '' }}
           producer-repository-id: ${{ inputs.candidate-producer-repository-id }}
@@ -303,7 +303,7 @@ jobs:
         run: | # zizmor: ignore[template-injection]
           echo "RAPIDS_BASE_BRANCH=${{ fromJSON(steps.get-pr-info.outputs.pr-info).base.ref }}" >> "${GITHUB_ENV}"
       - name: Standardize repository information
-        uses: rapidsai/shared-actions/rapids-github-info@026ed46f5f881e8075be554df66a9b5d3041d5d9
+        uses: rapidsai/shared-actions/rapids-github-info@3b46986ace2abe47d89d63c46fc98e6d832e0f8a
         with:
           repo: ${{ inputs.repo }}
           branch: ${{ inputs.branch }}
@@ -319,7 +319,7 @@ jobs:
           role-to-assume: ${{ inputs.candidate-role == 'release-build' && 'arn:aws:iam::279114543810:role/gha-oidc-rc-release-build' || format('arn:aws:iam::279114543810:role/gha-oidc-rc-producer-{0}', inputs.candidate-producer-repository-id || github.repository_id) }}
       - name: Prepare candidate dependencies and build policy
         if: ${{ (inputs.candidate-docs || inputs.candidate-dependency-family != '') }}
-        uses: rapidsai/shared-actions/release-candidate-dependencies@026ed46f5f881e8075be554df66a9b5d3041d5d9
+        uses: rapidsai/shared-actions/release-candidate-dependencies@3b46986ace2abe47d89d63c46fc98e6d832e0f8a
         with:
           package-escrow-bucket: ${{ inputs.package-escrow-bucket }}
           package-escrow-region: ${{ inputs.package-escrow-region }}
@@ -340,7 +340,7 @@ jobs:
       # without the token the build's sccache client cannot authenticate.
       - name: Setup sccache-dist
         if: ${{ env.RAPIDS_RELEASE_CANDIDATE_SCCACHE == 'true' }}
-        uses: rapidsai/shared-actions/setup-sccache-dist@026ed46f5f881e8075be554df66a9b5d3041d5d9
+        uses: rapidsai/shared-actions/setup-sccache-dist@3b46986ace2abe47d89d63c46fc98e6d832e0f8a
         with:
           log-file: "${{ env.RAPIDS_ARTIFACTS_DIR }}/sccache.log"
           request-timeout: ${{ inputs.sccache-dist-request-timeout }}
@@ -365,7 +365,7 @@ jobs:
           persist-credentials: false
       - name: Stage candidate documentation privately
         if: ${{ inputs.candidate-docs }}
-        uses: rapidsai/shared-actions/release-candidate-docs@026ed46f5f881e8075be554df66a9b5d3041d5d9
+        uses: rapidsai/shared-actions/release-candidate-docs@3b46986ace2abe47d89d63c46fc98e6d832e0f8a
         with:
           candidate-train-sha256: ${{ inputs.candidate-train-sha256 || steps.candidate-context.outputs.train-sha256 }}
       - name: Set up uv for candidate documentation
@@ -417,7 +417,7 @@ jobs:
           role-to-assume: ${{ inputs.candidate-role == 'release-build' && 'arn:aws:iam::279114543810:role/gha-oidc-rc-release-build' || format('arn:aws:iam::279114543810:role/gha-oidc-rc-producer-{0}', inputs.candidate-producer-repository-id || github.repository_id) }}
       - name: Create release catalog companion
         if: ${{ inputs.release-catalog-config != '' }}
-        uses: rapidsai/shared-actions/release-catalog-dispatch@026ed46f5f881e8075be554df66a9b5d3041d5d9
+        uses: rapidsai/shared-actions/release-catalog-dispatch@3b46986ace2abe47d89d63c46fc98e6d832e0f8a
         with:
           producer-repository: ${{ inputs.candidate-producer-repository-id != '' && inputs.repo || '' }}
           config: ${{ inputs.release-catalog-config }}
@@ -427,3 +427,8 @@ jobs:
           candidate-matrix-arch: ${{ inputs.arch }}
           candidate-matrix-cuda-version: ${{ inputs.candidate-cuda-version }}
           candidate-matrix-python-version: ${{ inputs.candidate-python-version }}
+      # Names the escrow snapshot and what this row took from it, failed build included (refused packages are listed);
+      # a no-op when the escrow is off.
+      - name: Report what this job took from the package escrow
+        if: ${{ !cancelled() }}
+        uses: rapidsai/shared-actions/package-escrow-proxy/report@3b46986ace2abe47d89d63c46fc98e6d832e0f8a

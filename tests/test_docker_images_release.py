@@ -107,7 +107,7 @@ def test_the_shared_actions_revision_env_names_the_sha_the_action_is_pinned_to()
             assert s["env"]["RELEASE_CANDIDATE_SHARED_ACTIONS_REPOSITORY"] == "rapidsai/shared-actions"
 
 
-REUSE_ACTIONS_SHA = "026ed46f5f881e8075be554df66a9b5d3041d5d9"
+REUSE_ACTIONS_SHA = "3b46986ace2abe47d89d63c46fc98e6d832e0f8a"
 
 
 def test_every_shared_actions_step_uses_the_revision_that_keys_docker_rows():
@@ -122,7 +122,7 @@ def test_every_shared_actions_step_uses_the_revision_that_keys_docker_rows():
 def test_every_shared_actions_pin_names_its_readable_ref_in_a_comment():
     text = WORKFLOW.read_text()
     pins = re.findall(r"uses: rapidsai/shared-actions/\S+@[0-9a-f]{40}.*", text)
-    assert len(pins) == 3
+    assert len(pins) == 4
     assert all(pin.endswith(" # claude/docker-row-reuse") for pin in pins), pins
 
 
