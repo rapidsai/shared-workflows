@@ -94,11 +94,6 @@ on:
         type: string
         default: ''
         description: "Commit SHA in 'extra-repo' to clone."
-      extra-repo-deploy-key:
-        required: false
-        type: string
-        default: ''
-        description: "The _name_ of a secret containing a deploy key for 'extra-repo' (not the key itself)."
       sccache-dist-request-timeout:
         type: string
         default: 7140
@@ -109,14 +104,6 @@ on:
         required: false
         description: |
           The name of the secret that contains the token used to authenticate with the RAPIDS Build Engineering sccache-dist build cluster.
-      alternative-gh-token-secret-name:
-        type: string
-        required: false
-        description: |
-          If provided, should contain the name of a secret in the repo which holds a GitHub API token.
-          When this is non-empty, that secret's value is used in place of the default repo-level token
-          anywhere that environment variable GH_TOKEN is set. This is especially useful for downloading
-          artifacts from other private repos, which repo tokens do not have access to.
       cache-paths:
         type: string
         required: false
@@ -164,6 +151,20 @@ on:
         description: |
           Restore caller cache paths without saving them at job completion. Use this for
           short-lived refs that should consume a cache maintained by a trusted ref.
+
+    secrets:
+      alternative-gh-token:
+        required: false
+        description: |
+          GitHub API token used in place of the default repo-level token anywhere that environment
+          variable GH_TOKEN is set. This is especially useful for downloading artifacts from other
+          private repos, which repo tokens do not have access to.
+          Must be passed explicitly by the caller (this workflow cannot look up caller secrets by name).
+      extra-repo-deploy-key:
+        required: false
+        description: |
+          Deploy key for 'extra-repo' (the key itself, not a secret name).
+          Must be passed explicitly by the caller (this workflow cannot look up caller secrets by name).
 
 defaults:
   run:
@@ -262,7 +263,7 @@ jobs:
           repository: ${{ inputs.extra-repo }}
           ref: ${{ inputs.extra-repo-sha }}
           path: "./${{ steps.preprocess-extras.outputs.EXTRA_REPO_PATH }}"
-          ssh-key: ${{ secrets[inputs.extra-repo-deploy-key] }} # zizmor: ignore[overprovisioned-secrets]
+          ssh-key: ${{ secrets.extra-repo-deploy-key }}
           persist-credentials: false
 
       - name: Setup proxy cache
@@ -295,8 +296,8 @@ jobs:
               gh api /rate_limit | jq .
           fi
         env:
-          # NEEDS alternative-gh-token-secret_name - API limits need to be for whatever token is used for upload/download. Repo token may be a different pool for rate limits.
-          GH_TOKEN: ${{ inputs.alternative-gh-token-secret-name && secrets[inputs.alternative-gh-token-secret-name] || github.token }} # zizmor: ignore[overprovisioned-secrets]
+          # NEEDS alternative-gh-token - API limits need to be for whatever token is used for upload/download. Repo token may be a different pool for rate limits.
+          GH_TOKEN: ${{ secrets.alternative-gh-token || github.token }}
       - name: Build and repair the wheel
         id: build-wheel
         run: |
@@ -310,8 +311,8 @@ jobs:
           fi
         env:
           INPUTS_SCRIPT: "${{ inputs.script }}"
-          # NEEDS alternative-gh-token-secret-name - may require a token with more permissions
-          GH_TOKEN: ${{ inputs.alternative-gh-token-secret-name && secrets[inputs.alternative-gh-token-secret-name] || github.token }} # zizmor: ignore[overprovisioned-secrets]
+          # NEEDS alternative-gh-token - may require a token with more permissions
+          GH_TOKEN: ${{ secrets.alternative-gh-token || github.token }}
         # Use a shell that loads the rc file so that we get the compiler settings
         shell: bash -leo pipefail {0}
 
