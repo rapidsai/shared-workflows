@@ -120,6 +120,15 @@ on:
           or CUDA version. 'cuda_major' if the package is not dependent on
           operating system, Python minor version, or CPU architecture, but is
           dependent on CUDA major version."
+      staged-channels:
+        required: false
+        type: boolean
+        default: false
+        description: |
+          The build script stages several Conda channels in one job and reports each directory as the step output
+          <package>_output_dir (cudf's ci/build_conda.sh: its C++ channel and a separate Python channel). Only the
+          release entrypoint collects them, merging every reported channel into the row's catalog artifact; the CI and
+          candidate builds refuse it rather than upload one channel and drop the rest.
       cache-paths:
         type: string
         required: false
@@ -218,6 +227,7 @@ jobs:
       sccache-dist-token-secret-name: ${{ inputs.sccache-dist-token-secret-name }}
       alternative-gh-token-secret-name: ${{ inputs.alternative-gh-token-secret-name }}
       pure-conda: ${{ inputs.pure-conda }}
+      staged-channels: ${{ inputs.staged-channels }}
       cache-paths: ${{ inputs.cache-paths }}
       cache-key-prefix: ${{ inputs.cache-key-prefix }}
       cache-key-files: ${{ inputs.cache-key-files }}
@@ -251,6 +261,7 @@ jobs:
       sccache-dist-token-secret-name: ${{ inputs.sccache-dist-token-secret-name }}
       alternative-gh-token-secret-name: ${{ inputs.alternative-gh-token-secret-name }}
       pure-conda: ${{ inputs.pure-conda }}
+      staged-channels: ${{ inputs.staged-channels }}
       cache-paths: ${{ inputs.cache-paths }}
       cache-key-prefix: ${{ inputs.cache-key-prefix }}
       cache-key-files: ${{ inputs.cache-key-files }}
