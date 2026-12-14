@@ -5,9 +5,10 @@ Ported from rapidsai/docker's release-test-build-system-enrollment branch (ci/ca
 what the release train now freezes (see release-scripts' container_expectations.py):
 
 * only `base` and `notebooks` are built; cuvs-bench and cuvs-bench-cpu stay outside the train;
-* one image per (kind, CUDA major, architecture), named `<YY.MM>-cuda<major>-<arch>`, and one multi-arch index per
-  (kind, CUDA major), named `<YY.MM>-cuda<major>`; Python is not part of the name, so a second Python version for one
-  CUDA major is refused rather than silently colliding;
+* one build row per (CUDA major, architecture) that builds base and then notebooks on that base, one image per
+  (kind, CUDA major, architecture), named `<YY.MM>-cuda<major>-<arch>`, and one multi-arch index per (kind, CUDA
+  major), named `<YY.MM>-cuda<major>`; Python is not part of the name, so a second Python version for one CUDA major
+  is refused rather than silently colliding;
 * the docker checkout is a parameter (the workflow checks it out at the train's frozen commit), not the repository
   this file lives in.
 
@@ -60,7 +61,12 @@ def _key(row):
 
 
 def container_matrix(native, version):
-    """Expand docker's own native matrix into one row per (kind, CUDA major, architecture)."""
+    """Expand docker's own native matrix into one row per (CUDA major, architecture).
+
+    Each row builds both kinds: base, then notebooks FROM that base in the same builder. So the row pulls the train's
+    channel once and builds the base stage once, and the published notebooks image is the published base plus its
+    own layers.
+    """
     if not VERSION.fullmatch(version):
         raise ValueError("invalid frozen container version")
     result = []
@@ -71,25 +77,29 @@ def container_matrix(native, version):
         if sorted(row["ARCHES"]) != list(ARCHES):
             raise ValueError("native matrix row must build exactly the amd64 and arm64 architectures")
         base = {key: value for key, value in row.items() if key not in DROPPED_NATIVE_KEYS}
-        for kind in KINDS:
-            for arch in ARCHES:
-                result.append({**base, "KIND": kind, "ARCH": arch})
-    names = [(row["KIND"], row["CUDA_TAG"], row["ARCH"]) for row in result]
+        if "KIND" in base:
+            raise ValueError("native matrix row names a KIND; every row builds both base and notebooks")
+        for arch in ARCHES:
+            result.append({**base, "ARCH": arch})
+    names = [(row["CUDA_TAG"], row["ARCH"]) for row in result]
     if not result or len(set(names)) != len(names):
         raise ValueError("native matrix has more than one row for a CUDA major (names would collide) or is empty")
     return {"include": result}
 
 
 def index_matrix(matrix):
-    """One row per variant (kind, CUDA major); each must have been built for both architectures."""
-    variants = {}
+    """One row per variant (kind, CUDA major); each build row makes both kinds, for both architectures."""
+    majors = {}
     for row in matrix["include"]:
-        variants.setdefault((row["KIND"], row["CUDA_TAG"]), []).append(row)
+        if "KIND" in row:
+            # A release file written when each kind had its own row; it has to be regenerated.
+            raise ValueError("build rows must not name a KIND: each row builds base and notebooks")
+        majors.setdefault(row["CUDA_TAG"], []).append(row)
     result = []
-    for (kind, cuda), rows in sorted(variants.items()):
+    for cuda, rows in sorted(majors.items()):
         if sorted(row["ARCH"] for row in rows) != list(ARCHES):
-            raise ValueError(f"variant {kind} cuda{cuda} is not built for both architectures")
-        result.append({"KIND": kind, "CUDA_VER": rows[0]["CUDA_VER"], "CUDA_TAG": cuda})
+            raise ValueError(f"CUDA {cuda} is not built for both architectures")
+        result.extend({"KIND": kind, "CUDA_VER": rows[0]["CUDA_VER"], "CUDA_TAG": cuda} for kind in KINDS)
     if not result:
         raise ValueError("the matrix holds no image variants")
     return {"include": result}
@@ -290,12 +300,12 @@ def aggregate_dockerfile(miniforge, version, cuda, datetime_string, arch, extern
     )
 
 
-def prepare_context(root, train, source_inputs, channel, gha_tools, arch, cuda, kind, datetime_string):
-    """Build the `rapids` metapackage from the frozen integration source and stage the candidate image context."""
+def prepare_context(root, train, source_inputs, channel, gha_tools, arch, cuda, datetime_string):
+    """Build the `rapids` metapackage from the frozen integration source and stage the context both images build from."""
     import yaml  # only the build row needs it; the plan and index jobs run on a bare Python
 
-    if kind not in KINDS or arch not in ARCHES:
-        raise ValueError("unsupported container kind or architecture")
+    if arch not in ARCHES:
+        raise ValueError("unsupported container architecture")
     sources = validated_sources(train, source_inputs)
     channel = Path(channel).resolve()
     if not channel.is_dir():
@@ -389,7 +399,6 @@ def main(argv=None):
     parser.add_argument("--variant", help="this index variant, as JSON")
     parser.add_argument("--arch")
     parser.add_argument("--cuda-version")
-    parser.add_argument("--kind")
     args = parser.parse_args(argv)
     root = args.docker_root.resolve()
     if args.command == "index-matrix":
@@ -416,7 +425,6 @@ def main(argv=None):
             args.train_file.parent / "gha-tools",
             args.arch,
             args.cuda_version,
-            args.kind,
             os.environ["RAPIDS_DATETIME_STRING"],
         )
 

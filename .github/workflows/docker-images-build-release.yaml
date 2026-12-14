@@ -10,18 +10,21 @@
 # no change. The images are built FROM the private candidate conda channel, and the `rapids` metapackage is built
 # from the frozen `integration` source (rapids-work plans/rapids-docker-in-train.md).
 #
-# `build`: one row per (kind, CUDA major, architecture), on a native runner. Each row pushes its image to private
-# GHCR (ghcr.io/rapidsai/release-candidates/<base|notebooks>) by digest, reads the manifest back, and uploads a small
-# image record plus the package identity <YY.MM>-cuda<major>-<arch>, like ci-imgs' images.
+# `build`: one row per (CUDA major, architecture), on a native runner. Each row stages the train's channel once, builds
+# base, then builds notebooks in the same builder, so notebooks reuses that base stage instead of building it again. It
+# pushes both images to private GHCR (ghcr.io/rapidsai/release-candidates/<base|notebooks>) by digest, reads both
+# manifests back, checks that notebooks' layers start with exactly base's, and uploads a small image record plus the
+# package identity <YY.MM>-cuda<major>-<arch> per image, like ci-imgs' images. Both records are one catalog artifact,
+# so a row is reused whole or rebuilt whole. One row per kind used twice the runners and downloaded the channel twice.
 # `index`: one row per (kind, CUDA major). It needs every build row, so it runs only if both architectures of every
 # variant succeeded. It assembles one OCI index from exactly the two per-arch manifests, reads it back by digest and
 # records it under the identity <YY.MM>-cuda<major> with platform linux/amd64+linux/arm64. The train approves that
 # index digest; promotion copies it by digest.
 #
 # Per-row reuse (rapids-work plans/per-row-reuse.md): dependency setup keys each row on the release file's identity,
-# the row's own matrix entry (base and notebooks share every other field), the producer commit, the build, the tooling,
+# the row's own matrix entry, the producer commit, the build, the tooling,
 # the conda packages it installs and the frozen integration source. On a hit the row copies the earlier run's image
-# record (checked against its artifact index), skips every build, push and catalog step, and still uploads that record,
+# records (checked against its artifact index), skips every build, push and catalog step, and still uploads them,
 # so the `index` job reads the same record either way and checks the earlier image in GHCR by digest. The reuse plan job
 # that decides rows before they start is not wired for docker: its rows reuse in-row only. Needs shared-actions at
 # 026ed46 (Key rapidsai/docker image rows for reuse) or later; the pins name e52904a, which adds the escrow report, the receipt, an explicit CA bundle for the escrow proxy and the external components' reviewed Conda channel.
@@ -36,9 +39,9 @@ on:
         type: string
       candidate-matrix:
         description: >-
-          The per-architecture image rows ({"include": [...]}), written into the release file by its generator. It must
-          equal what docker's ci/compute-matrix.sh produces at sha, expanded to base and notebooks for amd64 and arm64;
-          every row re-computes that and fails if the matrix changed or does not hold the row.
+          The per-architecture build rows ({"include": [...]}), written into the release file by its generator. It must
+          equal what docker's ci/compute-matrix.sh produces at sha, expanded to amd64 and arm64 rows that each build
+          base and notebooks; every row re-computes that and fails if the matrix changed or does not hold the row.
         required: true
         type: string
       sha:
@@ -123,7 +126,7 @@ jobs:
           echo "index-matrix=${index}" >> "${GITHUB_OUTPUT}"
 
   build:
-    name: ${{ matrix.KIND }}, CUDA ${{ matrix.CUDA_VER }}, ${{ matrix.ARCH }}
+    name: base and notebooks, CUDA ${{ matrix.CUDA_VER }}, ${{ matrix.ARCH }}
     needs: plan
     strategy:
       fail-fast: false
@@ -229,23 +232,21 @@ jobs:
           python-version: ${{ matrix.PYTHON_VER }}
           row-entrypoint: docker-images-build-release
           row-identity: ${{ inputs.candidate-row-identity }}
-          # base and notebooks share every other field, so the row itself is part of the key.
+          # The row's CUDA major and architecture; one row builds both kinds, so its key covers both images.
           row-matrix: ${{ toJSON(matrix) }}
-      - name: Reuse this image record from an earlier complete run
+      - name: Reuse this row's image records from an earlier complete run
         id: row-reuse
         if: ${{ env.RELEASE_CANDIDATE_ROW_REUSE_KEY != '' }}
         run: candidate-row-reuse --fetch-payloads '*.oci-image.json' --into .release-candidate-artifacts/container
-      - name: Name the GHCR candidate image
+      - name: Name the GHCR candidate images
         if: ${{ steps.row-reuse.outputs.reused != 'true' }}
         id: ghcr
         env:
-          KIND: ${{ matrix.KIND }}
           CUDA_TAG: ${{ matrix.CUDA_TAG }}
           ARCH: ${{ matrix.ARCH }}
           TRAIN_SHA256: ${{ inputs.candidate-train-sha256 }}
         run: |
           set -euo pipefail
-          [[ "${KIND}" == base || "${KIND}" == notebooks ]] || { echo "unexpected image kind ${KIND}" >&2; exit 1; }
           [[ "${CUDA_TAG}" =~ ^[0-9]+$ ]] || { echo "unexpected CUDA major ${CUDA_TAG}" >&2; exit 1; }
           [[ "${ARCH}" == amd64 || "${ARCH}" == arm64 ]] || { echo "unexpected architecture ${ARCH}" >&2; exit 1; }
           [[ "${TRAIN_SHA256}" =~ ^[0-9a-f]{64}$ ]] || { echo 'candidate-train-sha256 must be a SHA-256' >&2; exit 1; }
@@ -258,8 +259,10 @@ jobs:
             exit 1
           fi
           {
-            echo "image=ghcr.io/rapidsai/release-candidates/${KIND}:${tag}"
-            echo "cache=ghcr.io/rapidsai/release-candidates/buildcache:${KIND}-cuda${CUDA_TAG}-${ARCH}"
+            echo "base-image=ghcr.io/rapidsai/release-candidates/base:${tag}"
+            echo "notebooks-image=ghcr.io/rapidsai/release-candidates/notebooks:${tag}"
+            # One cache for the row: notebooks' stages include all of base's.
+            echo "cache=ghcr.io/rapidsai/release-candidates/buildcache:cuda${CUDA_TAG}-${ARCH}"
             echo "build=${build}"
           } >> "${GITHUB_OUTPUT}"
       - name: Stage the candidate build context
@@ -267,15 +270,15 @@ jobs:
         id: context
         env:
           RAPIDS_DATETIME_STRING: ${{ inputs.build-datetime }}
-          KIND: ${{ matrix.KIND }}
           ARCH: ${{ matrix.ARCH }}
           CUDA_VER: ${{ matrix.CUDA_VER }}
         run: |
           set -euo pipefail
           # Builds the `rapids` metapackage from the frozen integration source into the private channel, then stages
-          # the channel, the frozen gha-tools, package receipts and the hooked Dockerfile under .candidate-state/.
+          # the channel, the frozen gha-tools, package receipts and the hooked Dockerfile under .candidate-state/,
+          # once for both images.
           python3 shared-workflows/ci/docker-images/candidate_containers.py prepare --docker-root . \
-            --train-file "${RAPIDS_RELEASE_CANDIDATE_TRAIN_FILE}" --arch "${ARCH}" --cuda-version "${CUDA_VER}" --kind "${KIND}"
+            --train-file "${RAPIDS_RELEASE_CANDIDATE_TRAIN_FILE}" --arch "${ARCH}" --cuda-version "${CUDA_VER}"
       - name: Set up Docker Context for Buildx
         if: ${{ steps.row-reuse.outputs.reused != 'true' }}
         run: docker context create builders
@@ -304,23 +307,23 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ github.token }}
-      - name: Build the real RAPIDS image into private GHCR
+      - name: Build the base image into private GHCR
         if: ${{ steps.row-reuse.outputs.reused != 'true' }}
-        id: build
+        id: build-base
         uses: docker/build-push-action@53b7df96c91f9c12dcc8a07bcb9ccacbed38856a # v7.3.0
         env:
-          # One summary block and build-record artifact per image row floods the release run's page.
+          # One summary block and build-record artifact per image floods the release run's page.
           DOCKER_BUILD_SUMMARY: false
           DOCKER_BUILD_RECORD_UPLOAD: false
         with:
           context: context
           file: .candidate-state/candidate.Dockerfile
-          target: ${{ matrix.KIND }}
+          target: base
           platforms: linux/${{ matrix.ARCH }}
           pull: true
           push: false
           build-args: ${{ steps.args.outputs.DOCKER_BUILD_ARGS }}
-          # The layer cache is private and per kind, CUDA major and architecture. Every layer is keyed by its content,
+          # The layer cache is private and per CUDA major and architecture. Every layer is keyed by its content,
           # including the mounted channel and the staged context, so another train's cache can only hit layers whose
           # inputs are identical. Release runs are the only writers.
           cache-from: type=registry,ref=${{ steps.ghcr.outputs.cache }}
@@ -328,71 +331,122 @@ jobs:
           # No `tags`: buildx pushes a registry export to every tag (ci-imgs release run 45474940796 tried docker.io).
           # The only export is the private GHCR image; S3 keeps a record of it, not an archive.
           outputs: |
-            type=registry,name=${{ steps.ghcr.outputs.image }},oci-mediatypes=true
+            type=registry,name=${{ steps.ghcr.outputs.base-image }},oci-mediatypes=true
           provenance: false
           sbom: false
-      - name: Write the GHCR image record
+      # Same builder, context, file and arguments: buildkit takes every base stage from the build above, so notebooks
+      # is built on the base just pushed. The record step proves it from the two manifests.
+      - name: Build the notebooks image on that base into private GHCR
+        if: ${{ steps.row-reuse.outputs.reused != 'true' }}
+        id: build-notebooks
+        uses: docker/build-push-action@53b7df96c91f9c12dcc8a07bcb9ccacbed38856a # v7.3.0
+        env:
+          DOCKER_BUILD_SUMMARY: false
+          DOCKER_BUILD_RECORD_UPLOAD: false
+        with:
+          context: context
+          file: .candidate-state/candidate.Dockerfile
+          target: notebooks
+          platforms: linux/${{ matrix.ARCH }}
+          pull: true
+          push: false
+          build-args: ${{ steps.args.outputs.DOCKER_BUILD_ARGS }}
+          cache-from: type=registry,ref=${{ steps.ghcr.outputs.cache }}
+          cache-to: type=registry,ref=${{ steps.ghcr.outputs.cache }},mode=max,oci-mediatypes=true,image-manifest=true
+          outputs: |
+            type=registry,name=${{ steps.ghcr.outputs.notebooks-image }},oci-mediatypes=true
+          provenance: false
+          sbom: false
+      - name: Write the GHCR image records
         if: ${{ steps.row-reuse.outputs.reused != 'true' }}
         id: record
         env:
-          IMAGE: ${{ steps.ghcr.outputs.image }}
+          BASE_IMAGE: ${{ steps.ghcr.outputs.base-image }}
+          NOTEBOOKS_IMAGE: ${{ steps.ghcr.outputs.notebooks-image }}
           BUILD: ${{ steps.ghcr.outputs.build }}
-          DIGEST: ${{ steps.build.outputs.digest }}
-          KIND: ${{ matrix.KIND }}
+          BASE_DIGEST: ${{ steps.build-base.outputs.digest }}
+          NOTEBOOKS_DIGEST: ${{ steps.build-notebooks.outputs.digest }}
           CUDA_TAG: ${{ matrix.CUDA_TAG }}
           ARCH: ${{ matrix.ARCH }}
         run: |
           set -euo pipefail
-          [[ "${DIGEST}" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "the build reported no image digest" >&2; exit 1; }
-          [[ "${KIND}" == base || "${KIND}" == notebooks ]] || { echo "unexpected image kind ${KIND}" >&2; exit 1; }
           [[ "${CUDA_TAG}" =~ ^[0-9]+$ ]] || { echo "unexpected CUDA major ${CUDA_TAG}" >&2; exit 1; }
           [[ "${ARCH}" == amd64 || "${ARCH}" == arm64 ]] || { echo "unexpected architecture ${ARCH}" >&2; exit 1; }
-          repository="rapidsai/release-candidates/${KIND}"
-          [[ "${IMAGE}" == "ghcr.io/${repository}:"* ]] || { echo "unexpected candidate image ${IMAGE}" >&2; exit 1; }
           if [[ "${BUILD}" != "${RAPIDS_VERSION_MAJOR_MINOR}-cuda${CUDA_TAG}-${ARCH}" ]]; then
             echo "build ${BUILD} does not match the frozen identity ${RAPIDS_VERSION_MAJOR_MINOR}-cuda${CUDA_TAG}-${ARCH}" >&2
             exit 1
           fi
-          # Read the pushed manifest back by digest. Its exact bytes must hash to that digest; inspect may add one
-          # trailing newline, which is not part of the manifest.
-          raw="${RUNNER_TEMP}/ghcr-manifest.json"
-          docker buildx imagetools inspect "ghcr.io/${repository}@${DIGEST}" --raw > "${raw}.out"
-          cp "${raw}.out" "${raw}"
-          if [[ "sha256:$(sha256sum "${raw}" | awk '{print $1}')" != "${DIGEST}" ]]; then
-            if [[ "$(tail -c 1 "${raw}.out" | od -An -c | tr -d ' ')" != '\n' ]]; then
-              echo "GHCR returned a manifest that is not ${DIGEST}" >&2
-              exit 1
+          # Read each pushed manifest back by digest. Its exact bytes must hash to that digest; inspect may add one
+          # trailing newline, which is not part of the manifest. Nothing is written until both are read and checked.
+          work="${RUNNER_TEMP}/ghcr-manifests"
+          rm -rf "${work}"
+          mkdir -p "${work}"
+          read_manifest() {
+            local kind=$1 image=$2 digest=$3
+            local repository="rapidsai/release-candidates/${kind}" raw="${work}/${kind}.json"
+            [[ "${digest}" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "the ${kind} build reported no image digest" >&2; return 1; }
+            [[ "${image}" == "ghcr.io/${repository}:"* ]] || { echo "unexpected ${kind} candidate image ${image}" >&2; return 1; }
+            docker buildx imagetools inspect "ghcr.io/${repository}@${digest}" --raw > "${raw}.out"
+            cp "${raw}.out" "${raw}"
+            if [[ "sha256:$(sha256sum "${raw}" | awk '{print $1}')" != "${digest}" ]]; then
+              if [[ "$(tail -c 1 "${raw}.out" | od -An -c | tr -d ' ')" != '\n' ]]; then
+                echo "GHCR returned a manifest that is not ${digest}" >&2
+                return 1
+              fi
+              head -c "$(( $(wc -c < "${raw}.out") - 1 ))" "${raw}.out" > "${raw}"
+              if [[ "sha256:$(sha256sum "${raw}" | awk '{print $1}')" != "${digest}" ]]; then
+                echo "GHCR returned a manifest that is not ${digest}" >&2
+                return 1
+              fi
             fi
-            head -c "$(( $(wc -c < "${raw}.out") - 1 ))" "${raw}.out" > "${raw}"
-            if [[ "sha256:$(sha256sum "${raw}" | awk '{print $1}')" != "${DIGEST}" ]]; then
-              echo "GHCR returned a manifest that is not ${DIGEST}" >&2
-              exit 1
+            if ! jq -e '.mediaType == "application/vnd.oci.image.manifest.v1+json"
+                and (.config.digest | type == "string" and test("^sha256:[0-9a-f]{64}$"))
+                and (.layers | type == "array")' "${raw}" > /dev/null 2>&1; then
+              echo "GHCR ${kind} image ${digest} is not a single OCI image manifest" >&2
+              return 1
             fi
-          fi
-          if ! jq -e '.mediaType == "application/vnd.oci.image.manifest.v1+json"
-              and (.config.digest | type == "string" and test("^sha256:[0-9a-f]{64}$"))' "${raw}" > /dev/null; then
-            echo "GHCR image ${DIGEST} is not a single OCI image manifest" >&2
+          }
+          read_manifest base "${BASE_IMAGE}" "${BASE_DIGEST}"
+          read_manifest notebooks "${NOTEBOOKS_IMAGE}" "${NOTEBOOKS_DIGEST}"
+          # notebooks is FROM base: its layers are exactly base's, in order, then at least one of its own. Anything
+          # else means it was built on some other base than the one published, and is refused.
+          if ! jq -e -n --slurpfile base "${work}/base.json" --slurpfile notebooks "${work}/notebooks.json" '
+              ($base[0].layers | map(.digest)) as $b | ($notebooks[0].layers | map(.digest)) as $n
+              | ($b | length) > 0 and ($n | length) > ($b | length) and $n[0:($b | length)] == $b' > /dev/null; then
+            echo "notebooks ${NOTEBOOKS_DIGEST} is not built on the base ${BASE_DIGEST} this row pushed" >&2
             exit 1
           fi
           directory=.release-candidate-artifacts/container
           mkdir -p "${directory}"
-          jq -n --arg repository "${repository}" --arg digest "${DIGEST}" \
-            --arg config "$(jq -r '.config.digest' "${raw}")" --arg platform "linux/${ARCH}" \
-            --argjson size "$(wc -c < "${raw}")" \
-            '{schema_version: 1, registry: "ghcr.io", repository: $repository, digest: $digest,
-              media_type: "application/vnd.oci.image.manifest.v1+json", config_digest: $config,
-              platform: $platform, size: $size}' > "${directory}/image-${KIND}-${BUILD}.oci-image.json"
-          # The identity the train freezes for the per-arch image.
-          jq -n --arg name "docker.io/rapidsai/${KIND}" --arg version "${RAPIDS_VERSION_MAJOR_MINOR}" \
-            --arg build "${BUILD}" --arg platform "linux/${ARCH}" \
-            '{ecosystem: "container", name: $name, version: $version, build: $build, platform: $platform}' \
-            > "${directory}/package-identity.json"
-          echo "Candidate image ghcr.io/${repository}@${DIGEST}"
-      - name: Upload the image record for the index job
+          for kind in base notebooks; do
+            raw="${work}/${kind}.json"
+            jq -n --arg repository "rapidsai/release-candidates/${kind}" --arg digest "sha256:$(sha256sum "${raw}" | awk '{print $1}')" \
+              --arg config "$(jq -r '.config.digest' "${raw}")" --arg platform "linux/${ARCH}" \
+              --argjson size "$(wc -c < "${raw}")" \
+              '{schema_version: 1, registry: "ghcr.io", repository: $repository, digest: $digest,
+                media_type: "application/vnd.oci.image.manifest.v1+json", config_digest: $config,
+                platform: $platform, size: $size}' > "${directory}/image-${kind}-${BUILD}.oci-image.json"
+            # The identity the train freezes for the per-arch image.
+            jq -n --arg name "docker.io/rapidsai/${kind}" --arg version "${RAPIDS_VERSION_MAJOR_MINOR}" \
+              --arg build "${BUILD}" --arg platform "linux/${ARCH}" \
+              '{ecosystem: "container", name: $name, version: $version, build: $build, platform: $platform}' \
+              > "${directory}/identity-${kind}.json"
+            echo "Candidate image ghcr.io/rapidsai/release-candidates/${kind}@$(jq -r '.digest' "${directory}/image-${kind}-${BUILD}.oci-image.json")"
+          done
+      # One artifact per kind: the index job downloads docker-image-record-<kind>-cuda<major>-*. A reused row
+      # uploads the records it fetched; a row that lacks either fails here.
+      - name: Upload the base image record for the index job
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: docker-image-record-${{ matrix.KIND }}-cuda${{ matrix.CUDA_TAG }}-${{ matrix.ARCH }}
-          path: .release-candidate-artifacts/container/image-*.oci-image.json
+          name: docker-image-record-base-cuda${{ matrix.CUDA_TAG }}-${{ matrix.ARCH }}
+          path: .release-candidate-artifacts/container/image-base-*.oci-image.json
+          if-no-files-found: error
+          retention-days: 7
+      - name: Upload the notebooks image record for the index job
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: docker-image-record-notebooks-cuda${{ matrix.CUDA_TAG }}-${{ matrix.ARCH }}
+          path: .release-candidate-artifacts/container/image-notebooks-*.oci-image.json
           if-no-files-found: error
           retention-days: 7
       - if: ${{ steps.row-reuse.outputs.reused != 'true' }}
@@ -401,6 +455,8 @@ jobs:
           aws-region: us-east-2
           role-duration-seconds: 3600
           role-to-assume: arn:aws:iam::279114543810:role/gha-oidc-rc-release-build
+      # Both images in one catalog artifact: the row's reuse index then names one artifact holding both records, so
+      # a later run reuses the pair or rebuilds it, never one image of it.
       - name: Publish run-bound private image catalog
         if: ${{ steps.row-reuse.outputs.reused != 'true' }}
         uses: rapidsai/shared-actions/release-catalog-dispatch@e52904a56ef82579a68177d64737bcf1baa62960 # claude/external-component-channels
@@ -409,8 +465,9 @@ jobs:
           config: >-
             {"release_catalog_key":"container:rapids-docker",
             "artifact_directory":".release-candidate-artifacts/container",
-            "artifacts":[{"path":"*.oci-image.json","package_identity_file":"package-identity.json"}]}
-          source-artifact-name: docker-image-${{ matrix.KIND }}-cuda${{ matrix.CUDA_TAG }}-${{ matrix.ARCH }}
+            "artifacts":[{"path":"image-base-*.oci-image.json","package_identity_file":"identity-base.json"},
+            {"path":"image-notebooks-*.oci-image.json","package_identity_file":"identity-notebooks.json"}]}
+          source-artifact-name: docker-images-cuda${{ matrix.CUDA_TAG }}-${{ matrix.ARCH }}
           candidate-train-sha256: ${{ inputs.candidate-train-sha256 }}
           candidate-matrix-arch: ${{ matrix.ARCH }}
           candidate-matrix-cuda-version: ${{ matrix.CUDA_VER }}
