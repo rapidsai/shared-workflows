@@ -55,7 +55,7 @@ jobs:
     if: ${{ inputs.build_type != 'release-candidate' && github.event.inputs.build_type != 'release-candidate' }}
     runs-on: linux-amd64-cpu4
     container:
-      image: rapidsai/ci-wheel:26.12-latest # zizmor: ignore[unpinned-images]
+      image: rapidsai/ci-wheel:27.02-latest # zizmor: ignore[unpinned-images]
       env:
         RAPIDS_BUILD_TYPE: ${{ inputs.build_type }}
     steps:

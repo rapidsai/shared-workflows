@@ -251,7 +251,10 @@ done
 
 for workflow in conda-upload-packages.yaml wheels-publish.yaml publish-api-docs.yaml maven-publish.yaml; do
   path="${root}/.github/workflows/${workflow}"
-  if rg -Fq '    secrets:' "${path}"; then
+  # main's reviewed Maven Central publisher (#660) takes its signing key and Portal token as required
+  # workflow_call secrets, and released Java callers pass them that way; it still runs only in the
+  # protected public-publication environment, which the next check enforces.
+  if [[ "${workflow}" != maven-publish.yaml ]] && rg -Fq '    secrets:' "${path}"; then
     echo "${workflow} must source publisher credentials from the protected environment, not workflow_call secrets" >&2
     exit 1
   fi
@@ -273,8 +276,9 @@ if ! rg -Fq 'Deprecated compatibility input; PyPI publishing is handled by Kitma
 fi
 
 maven_workflow="${root}/.github/workflows/maven-publish.yaml"
-if [[ $(rg -Fc 'MAVEN_DEPLOY_USERNAME: ${{ vars.MAVEN_DEPLOY_USERNAME || secrets.MAVEN_DEPLOY_USERNAME }}' "${maven_workflow}") -ne 2 ]]; then
-  echo "maven-publish.yaml must support the current username variable and protected-environment legacy fallback" >&2
+# main's #660 reads the Portal username only from the repository variable (no secret fallback).
+if [[ $(rg -Fc 'MAVEN_DEPLOY_USERNAME: ${{ vars.MAVEN_DEPLOY_USERNAME }}' "${maven_workflow}") -ne 2 ]]; then
+  echo "maven-publish.yaml must read the Maven deploy username from vars.MAVEN_DEPLOY_USERNAME on both publish paths" >&2
   exit 1
 fi
 

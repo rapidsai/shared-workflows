@@ -5,7 +5,7 @@
 # file is GPG-signed. The destination is chosen inside this workflow with
 # `rapids-is-release-build`:
 #   - release build (vYY.MM.PP tag) -> Maven Central via the Sonatype Central
-#     Publisher API (bundle upload, validation, authorized automatic publication).
+#     Publisher Portal (bundle upload, validation, automatic publication).
 #   - non-release build (nightly, branch push) -> Sonatype snapshot repository
 #     (direct HTTP PUT, immediately available, no staging or portal step).
 name: Maven publish
@@ -30,6 +30,13 @@ on:
           a Maven repository directory.
         required: true
         type: string
+      primary-artifact-id:
+        description: |
+          Primary coordinate reported in workflow outputs; required when the
+          Maven repository contains multiple POMs.
+        required: false
+        type: string
+        default: ''
       build_type:
         description: Build type; release candidates must not publish Maven artifacts.
         required: false
@@ -40,29 +47,23 @@ on:
         required: false
         type: string
         default: ''
-      docs-project:
-        description: |
-          Optional registered Java docs project in rapidsai/docs, e.g. cudf-java.
-          Retain a completed-publication receipt after PUBLISHED. The standalone
-          dispatcher in release-tracking starts docs using its existing App.
-        required: false
-        type: string
-        default: ''
       source-git-sha:
         description: |
-          Git SHA to include in the retained bundle name for provenance.
+          Build source SHA, also included in the retained bundle name.
+          Release builds must match the tagged commit. Defaults to github.sha.
         required: false
         type: string
         default: ''
-      profile-id:
-        description: |
-          Sonatype staging profile to search, if different from the Maven groupId read from
-          the POM (e.g. a verified parent namespace like com.nvidia for a com.nvidia.cuopt
-          groupId). Defaults to the groupId when not set. Only applies to the Maven Central
-          path (release builds); ignored on the snapshot path.
-        required: false
-        type: string
-        default: ''
+    secrets:
+      GPG_PRIVATE_KEY:
+        description: Armored GPG private key used to sign every artifact at upload.
+        required: true
+      GPG_PASSPHRASE:
+        description: Passphrase for GPG_PRIVATE_KEY.
+        required: true
+      MAVEN_DEPLOY_TOKEN:
+        description: Auth token paired with vars.MAVEN_DEPLOY_USERNAME.
+        required: true
 
 defaults:
   run:
@@ -106,11 +107,8 @@ jobs:
           # release tarball and add it to PATH so the release check below
           # (and any downstream steps) can find it.
           mkdir -p /tmp/gha-tools
-          gha_archive="$(mktemp)"
-          trap 'rm -f -- "$gha_archive"' EXIT
-          wget -q --tries=4 --retry-on-http-error=429,500,502,503,504 --waitretry=10 \
-            https://github.com/rapidsai/gha-tools/releases/latest/download/tools.tar.gz -O "$gha_archive"
-          tar -xzf "$gha_archive" -C /tmp/gha-tools
+          wget -qO- https://github.com/rapidsai/gha-tools/releases/latest/download/tools.tar.gz \
+            | tar -xz -C /tmp/gha-tools
           echo "/tmp/gha-tools" >> "${GITHUB_PATH}"
 
       - name: Determine publish destination
@@ -128,17 +126,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RECEIPT_NAME: maven-central-deployment-${{ inputs.artifact-name }}-${{ github.run_id }}
-          PUBLICATION_NAME: maven-central-published-${{ inputs.docs-project }}
         run: |
           artifacts=$(gh api --paginate --slurp "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/artifacts")
           ids=$(jq -er --arg name "${RECEIPT_NAME}" \
               '[.[].artifacts[] | select(.name == $name and .expired == false)]
                | if length <= 1 then (.[0].id // "") else error("duplicate receipts") end' <<< "${artifacts}")
           echo "artifact-id=${ids}" >> "${GITHUB_OUTPUT}"
-          published=$(jq -er --arg name "${PUBLICATION_NAME}" \
-            '[.[].artifacts[] | select(.name == $name and .expired == false)]
-             | if length <= 1 then (.[0].id // "") else error("duplicate publication receipts") end' <<< "${artifacts}")
-          echo "published-artifact-id=${published}" >> "${GITHUB_OUTPUT}"
 
       - name: Restore retained deployment
         if: ${{ steps.receipt.outputs.artifact-id != '' }}
@@ -157,10 +150,14 @@ jobs:
       - name: Prepare signed Maven bundle
         id: prepare
         run: |
-          shared-workflows/ci/maven-publish/prepare_maven_bundle.sh \
-            --input maven-repo \
-            --output signed-maven-repo
+          args=(--input maven-repo --output signed-maven-repo
+            --manifest-output maven-coordinates.json)
+          if [[ -n ${PRIMARY_ARTIFACT_ID} ]]; then
+            args+=(--primary-artifact-id "${PRIMARY_ARTIFACT_ID}")
+          fi
+          shared-workflows/ci/maven-publish/prepare_maven_bundle.sh "${args[@]}"
         env:
+          PRIMARY_ARTIFACT_ID: ${{ inputs.primary-artifact-id }}
           GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
           GPG_PASSPHRASE: ${{ secrets.GPG_PASSPHRASE }}
 
@@ -168,53 +165,22 @@ jobs:
         id: publish-central
         if: ${{ steps.destination.outputs.is_release == 'true' }}
         run: |
-          if [[ -n ${DOCS_PROJECT} ]]; then
-            shared-workflows/ci/maven-publish/write_maven_publication_receipt.sh --validate
-          fi
           mkdir -p deployment-receipt
-          args=(
-            --input signed-maven-repo
-            --group-id "${GROUP_ID}"
-            --artifact-id "${ARTIFACT_ID}"
-            --version "${VERSION}"
-            --output-bundle central-bundle.zip
+          shared-workflows/ci/maven-publish/maven_central_publish.sh \
+            --input signed-maven-repo \
+            --group-id "${GROUP_ID}" \
+            --artifact-id "${ARTIFACT_ID}" \
+            --version "${VERSION}" \
+            --output-bundle central-bundle.zip \
+            --manifest maven-coordinates.json \
             --deployment-receipt deployment-receipt/deployment.json
-          )
-          if [[ -n ${PROFILE_ID} ]]; then
-            args+=(--profile-id "${PROFILE_ID}")
-          fi
-          shared-workflows/ci/maven-publish/maven_central_publish.sh "${args[@]}"
         env:
           GROUP_ID: ${{ steps.prepare.outputs.GROUP_ID }}
-          PROFILE_ID: ${{ inputs.profile-id }}
           ARTIFACT_ID: ${{ steps.prepare.outputs.ARTIFACT_ID }}
           VERSION: ${{ steps.prepare.outputs.VERSION }}
-          DOCS_PROJECT: ${{ inputs.docs-project }}
           SOURCE_GIT_SHA: ${{ inputs.source-git-sha || github.sha }}
-          MAVEN_DEPLOY_USERNAME: ${{ vars.MAVEN_DEPLOY_USERNAME || secrets.MAVEN_DEPLOY_USERNAME }}
+          MAVEN_DEPLOY_USERNAME: ${{ vars.MAVEN_DEPLOY_USERNAME }}
           MAVEN_DEPLOY_TOKEN: ${{ secrets.MAVEN_DEPLOY_TOKEN }}
-
-      - name: Write completed-publication receipt
-        if: ${{ !cancelled() && steps.publish-central.outputs.DEPLOYMENT_STATE == 'PUBLISHED' && inputs.docs-project != '' && steps.receipt.outputs.published-artifact-id == '' }}
-        env:
-          DOCS_PROJECT: ${{ inputs.docs-project }}
-          GROUP_ID: ${{ steps.prepare.outputs.GROUP_ID }}
-          ARTIFACT_ID: ${{ steps.prepare.outputs.ARTIFACT_ID }}
-          VERSION: ${{ steps.prepare.outputs.VERSION }}
-          SOURCE_GIT_SHA: ${{ inputs.source-git-sha || github.sha }}
-          DEPLOYMENT_ID: ${{ steps.publish-central.outputs.DEPLOYMENT_ID }}
-          DEPLOYMENT_STATE: ${{ steps.publish-central.outputs.DEPLOYMENT_STATE }}
-        run: |
-          shared-workflows/ci/maven-publish/write_maven_publication_receipt.sh completed-publication/publication.json
-
-      - name: Retain completed-publication receipt
-        if: ${{ !cancelled() && steps.publish-central.outputs.DEPLOYMENT_STATE == 'PUBLISHED' && inputs.docs-project != '' && steps.receipt.outputs.published-artifact-id == '' }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: maven-central-published-${{ inputs.docs-project }}
-          path: completed-publication/publication.json
-          if-no-files-found: error
-          retention-days: 90
 
       - name: Retain deployment for publication recovery
         if: ${{ !cancelled() && steps.destination.outputs.is_release == 'true' && steps.receipt.outputs.artifact-id == '' }}
@@ -234,19 +200,20 @@ jobs:
             --group-id "${GROUP_ID}" \
             --artifact-id "${ARTIFACT_ID}" \
             --version "${VERSION}" \
+            --manifest maven-coordinates.json \
             --output-bundle snapshot-bundle.zip
         env:
           GROUP_ID: ${{ steps.prepare.outputs.GROUP_ID }}
           ARTIFACT_ID: ${{ steps.prepare.outputs.ARTIFACT_ID }}
           VERSION: ${{ steps.prepare.outputs.VERSION }}
-          MAVEN_DEPLOY_USERNAME: ${{ vars.MAVEN_DEPLOY_USERNAME || secrets.MAVEN_DEPLOY_USERNAME }}
+          MAVEN_DEPLOY_USERNAME: ${{ vars.MAVEN_DEPLOY_USERNAME }}
           MAVEN_DEPLOY_TOKEN: ${{ secrets.MAVEN_DEPLOY_TOKEN }}
 
       - name: Retain signed Maven Central bundle
         if: ${{ !cancelled() && steps.destination.outputs.is_release == 'true' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: maven-central-bundle-${{ steps.prepare.outputs.ARTIFACT_ID }}-${{ steps.prepare.outputs.VERSION }}-${{ inputs.source-git-sha }}
+          name: maven-central-bundle-${{ steps.prepare.outputs.ARTIFACT_ID }}-${{ steps.prepare.outputs.VERSION }}-${{ inputs.source-git-sha || github.sha }}
           path: central-bundle.zip
           if-no-files-found: ignore
           retention-days: 90
@@ -255,7 +222,7 @@ jobs:
         if: ${{ !cancelled() && steps.destination.outputs.is_release == 'false' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: sonatype-snapshot-bundle-${{ steps.prepare.outputs.ARTIFACT_ID }}-${{ steps.prepare.outputs.VERSION }}-${{ inputs.source-git-sha }}
+          name: sonatype-snapshot-bundle-${{ steps.prepare.outputs.ARTIFACT_ID }}-${{ steps.prepare.outputs.VERSION }}-${{ inputs.source-git-sha || github.sha }}
           path: snapshot-bundle.zip
           if-no-files-found: ignore
           retention-days: 90

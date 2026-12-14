@@ -54,7 +54,7 @@ on:
       container_image:
         description: "Container image URI"
         type: string
-        default: "rapidsai/ci-conda:26.12-latest"
+        default: "rapidsai/ci-conda:27.02-latest"
       container-options:
         description: |
           Command-line arguments passed to 'docker run' when starting the container this workflow runs in.
@@ -108,14 +108,6 @@ on:
         required: false
         description: |
           The name of the secret that contains the token used to authenticate with the RAPIDS Build Engineering sccache-dist build cluster.
-      alternative-gh-token-secret-name:
-        type: string
-        required: false
-        description: |
-          If provided, should contain the name of a secret in the repo which holds a GitHub API token.
-          When this is non-empty, that secret's value is used in place of the default repo-level token
-          anywhere that environment variable GH_TOKEN is set. This is especially useful for downloading
-          artifacts from other private repos, which repo tokens do not have access to.
       requires_license_builder:
         description: "Whether to ensure license builder scripts are provided in 'tools/'"
         default: false
@@ -185,6 +177,14 @@ on:
         description: "Python version used to resolve candidate Conda dependencies for a documentation job."
         type: string
         default: ""
+    secrets:
+      alternative-gh-token:
+        required: false
+        description: |
+          GitHub API token used in place of the default repo-level token anywhere that environment
+          variable GH_TOKEN is set. This is especially useful for downloading artifacts from other
+          private repos, which repo tokens do not have access to.
+          Must be passed explicitly by the caller (this workflow cannot look up caller secrets by name).
 
 defaults:
   run:
@@ -352,8 +352,8 @@ jobs:
               gh api /rate_limit | jq .
           fi
         env:
-          # NEEDS alternative-gh-token-secret_name - API limits need to be for whatever token is used for upload/download. Repo token may be a different pool for rate limits.
-          GH_TOKEN: ${{ inputs.alternative-gh-token-secret-name && secrets[inputs.alternative-gh-token-secret-name] || github.token }} # zizmor: ignore[overprovisioned-secrets]
+          # NEEDS alternative-gh-token - API limits need to be for whatever token is used for upload/download. Repo token may be a different pool for rate limits.
+          GH_TOKEN: ${{ secrets.alternative-gh-token || github.token }}
       - name: Get RAPIDS License Builder
         if: ${{ inputs.requires_license_builder }}
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -386,8 +386,8 @@ jobs:
           ulimit -n "$(ulimit -Hn)"
           $INPUTS_SCRIPT
         env:
-          # NEEDS alternative-gh-token-secret-name - may require a token with more permissions
-          GH_TOKEN: ${{ inputs.alternative-gh-token-secret-name && secrets[inputs.alternative-gh-token-secret-name] || github.token }} # zizmor: ignore[overprovisioned-secrets]
+          # NEEDS alternative-gh-token - may require a token with more permissions
+          GH_TOKEN: ${{ secrets.alternative-gh-token || github.token }}
           INPUTS_SCRIPT: ${{ inputs.script }}
           # opt out of conda sharded repodata
           #

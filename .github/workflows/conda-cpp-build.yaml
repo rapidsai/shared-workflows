@@ -122,14 +122,6 @@ on:
         required: false
         description: |
           The name of the secret that contains the token used to authenticate with the RAPIDS Build Engineering sccache-dist build cluster.
-      alternative-gh-token-secret-name:
-        type: string
-        required: false
-        description: |
-          If provided, should contain the name of a secret in the repo which holds a GitHub API token.
-          When this is non-empty, that secret's value is used in place of the default repo-level token
-          anywhere that environment variable GH_TOKEN is set. This is especially useful for downloading
-          artifacts from other private repos, which repo tokens do not have access to.
       cache-paths:
         type: string
         required: false
@@ -178,6 +170,15 @@ on:
           Restore caller cache paths without saving them at job completion. Use this for
           short-lived refs that should consume a cache maintained by a trusted ref.
 
+    secrets:
+      alternative-gh-token:
+        required: false
+        description: |
+          GitHub API token used in place of the default repo-level token anywhere that environment
+          variable GH_TOKEN is set. This is especially useful for downloading artifacts from other
+          private repos, which repo tokens do not have access to.
+          Must be passed explicitly by the caller (this workflow cannot look up caller secrets by name).
+
 permissions:
   actions: read
   checks: none
@@ -215,7 +216,8 @@ jobs:
     needs: validate
     if: ${{ needs.validate.outputs.run-ci == 'true' }}
     uses: $/.github/workflows/conda-cpp-build-ci.yaml
-    secrets: inherit # zizmor: ignore[secrets-inherit]
+    secrets:
+      alternative-gh-token: ${{ secrets.alternative-gh-token }}
     with:
       build_type: ${{ inputs.build_type }}
       branch: ${{ inputs.branch }}
@@ -230,7 +232,6 @@ jobs:
       matrix_filter: ${{ inputs.matrix_filter }}
       sccache-dist-request-timeout: ${{ inputs.sccache-dist-request-timeout }}
       sccache-dist-token-secret-name: ${{ inputs.sccache-dist-token-secret-name }}
-      alternative-gh-token-secret-name: ${{ inputs.alternative-gh-token-secret-name }}
       cache-paths: ${{ inputs.cache-paths }}
       cache-key-prefix: ${{ inputs.cache-key-prefix }}
       cache-key-files: ${{ inputs.cache-key-files }}
@@ -266,7 +267,6 @@ jobs:
       matrix_filter: ${{ inputs.matrix_filter }}
       sccache-dist-request-timeout: ${{ inputs.sccache-dist-request-timeout }}
       sccache-dist-token-secret-name: ${{ inputs.sccache-dist-token-secret-name }}
-      alternative-gh-token-secret-name: ${{ inputs.alternative-gh-token-secret-name }}
       cache-paths: ${{ inputs.cache-paths }}
       cache-key-prefix: ${{ inputs.cache-key-prefix }}
       cache-key-files: ${{ inputs.cache-key-files }}

@@ -118,13 +118,14 @@ on:
         default: 7140
         description: |
           The maximum time (in seconds) the sccache client should wait for a distributed compilation to complete.
-      alternative-gh-token-secret-name:
-        type: string
+    secrets:
+      alternative-gh-token:
         required: false
         description: |
-          If provided, should contain the name of a secret in the repo which holds a GitHub API token.
-          When this is non-empty, that secret's value is used in place of the default repo-level token
-          anywhere that environment variable GH_TOKEN is set.
+          GitHub API token used in place of the default repo-level token anywhere that environment
+          variable GH_TOKEN is set. This is especially useful for downloading artifacts from other
+          private repos, which repo tokens do not have access to.
+          Must be passed explicitly by the caller (this workflow cannot look up caller secrets by name).
 
 defaults:
   run:
@@ -276,8 +277,8 @@ jobs:
           INPUTS_SCRIPT: ${{ inputs.script }}
           SCRIPT_BUILD_TYPE: ${{ inputs.script-build-type }}
           RAPIDS_CUDA_VERSION: ${{ matrix.CUDA_VER }}
-          # NEEDS alternative-gh-token-secret-name - may require a token with more permissions
-          GH_TOKEN: ${{ inputs.alternative-gh-token-secret-name && secrets[inputs.alternative-gh-token-secret-name] || github.token }} # zizmor: ignore[overprovisioned-secrets]
+          # NEEDS alternative-gh-token - may require a token with more permissions
+          GH_TOKEN: ${{ secrets.alternative-gh-token || github.token }}
           # opt out of conda sharded repodata
           #
           # TODO: remove these when this is resolved: https://github.com/conda/infrastructure/issues/1286#issuecomment-4628580232

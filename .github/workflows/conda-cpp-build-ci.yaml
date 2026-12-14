@@ -66,14 +66,6 @@ on:
         required: false
         description: |
           The name of the secret that contains the token used to authenticate with the RAPIDS Build Engineering sccache-dist build cluster.
-      alternative-gh-token-secret-name:
-        type: string
-        required: false
-        description: |
-          If provided, should contain the name of a secret in the repo which holds a GitHub API token.
-          When this is non-empty, that secret's value is used in place of the default repo-level token
-          anywhere that environment variable GH_TOKEN is set. This is especially useful for downloading
-          artifacts from other private repos, which repo tokens do not have access to.
       cache-paths:
         type: string
         required: false
@@ -121,6 +113,14 @@ on:
         description: |
           Restore caller cache paths without saving them at job completion. Use this for
           short-lived refs that should consume a cache maintained by a trusted ref.
+    secrets:
+      alternative-gh-token:
+        required: false
+        description: |
+          GitHub API token used in place of the default repo-level token anywhere that environment
+          variable GH_TOKEN is set. This is especially useful for downloading artifacts from other
+          private repos, which repo tokens do not have access to.
+          Must be passed explicitly by the caller (this workflow cannot look up caller secrets by name).
 
 defaults:
   run:
@@ -164,9 +164,10 @@ jobs:
       matrix: ${{ fromJSON(needs.compute-matrix.outputs.matrix) }}
     runs-on: "linux-${{ matrix.ARCH }}-${{ inputs.node_type }}"
     env:
+      GH_TOKEN: ${{ github.token }}
       RAPIDS_ARTIFACTS_DIR: ${{ github.workspace }}/artifacts
     container:
-      image: "rapidsai/ci-conda:26.12-cuda${{ matrix.CUDA_VER }}-${{ matrix.LINUX_VER }}-py${{ matrix.PY_VER }}" # zizmor: ignore[unpinned-images]
+      image: "rapidsai/ci-conda:27.02-cuda${{ matrix.CUDA_VER }}-${{ matrix.LINUX_VER }}-py${{ matrix.PY_VER }}" # zizmor: ignore[unpinned-images]
       env:
         RAPIDS_BUILD_TYPE: ${{ inputs.build_type }}
         RAPIDS_RELEASE_CANDIDATE: false
@@ -184,6 +185,10 @@ jobs:
           ref: ${{ inputs.sha }}
           fetch-depth: 0
           persist-credentials: false
+      # Dependency clones launched by build tooling need credentials outside the checkout.
+      # The CI image already includes gh; use the automatic job token by default.
+      - name: Configure GitHub Git authentication
+        run: gh auth setup-git --hostname github.com
       - name: Setup caller cache
         if: ${{ needs.policy.outputs.caller-cache == 'true' }}
         uses: rapidsai/shared-actions/setup-caller-cache@20cd197d381cede1025d7fa434c4a0d5ad749b77
@@ -241,8 +246,8 @@ jobs:
               gh api /rate_limit | jq .
           fi
         env:
-          # NEEDS alternative-gh-token-secret-name - API limits need to be for whatever token is used for upload/download. Repo token may be a different pool for rate limits.
-          GH_TOKEN: ${{ inputs.alternative-gh-token-secret-name && secrets[inputs.alternative-gh-token-secret-name] || github.token }} # zizmor: ignore[overprovisioned-secrets]
+          # NEEDS alternative-gh-token - API limits need to be for whatever token is used for upload/download. Repo token may be a different pool for rate limits.
+          GH_TOKEN: ${{ secrets.alternative-gh-token || github.token }}
       - name: C++ build
         id: cpp-build
         run: |
@@ -257,8 +262,8 @@ jobs:
         env:
           INPUTS_SCRIPT: "${{ inputs.script }}"
           STEP_NAME: "C++ build"
-          # NEEDS alternative-gh-token-secret-name - may require a token with more permissions
-          GH_TOKEN: ${{ inputs.alternative-gh-token-secret-name && secrets[inputs.alternative-gh-token-secret-name] || github.token }} # zizmor: ignore[overprovisioned-secrets]
+          # NEEDS alternative-gh-token - may require a token with more permissions
+          GH_TOKEN: ${{ secrets.alternative-gh-token || github.token }}
           # opt out of conda sharded repodata
           #
           # TODO: remove these when this is resolved: https://github.com/conda/infrastructure/issues/1286#issuecomment-4628580232

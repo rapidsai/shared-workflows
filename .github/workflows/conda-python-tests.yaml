@@ -69,14 +69,6 @@ on:
         required: false
         description: |
           The name of the secret that contains the token used to authenticate with the RAPIDS Build Engineering sccache-dist build cluster.
-      alternative-gh-token-secret-name:
-        type: string
-        required: false
-        description: |
-          If provided, should contain the name of a secret in the repo which holds a GitHub API token.
-          When this is non-empty, that secret's value is used in place of the default repo-level token
-          anywhere that environment variable GH_TOKEN is set. This is especially useful for downloading
-          artifacts from other private repos, which repo tokens do not have access to.
       cache-paths:
         type: string
         required: false
@@ -128,6 +120,18 @@ on:
           Restore caller cache paths without saving them at job completion. Use this for
           short-lived refs that should consume a cache maintained by a trusted ref.
     secrets:
+      alternative-gh-token:
+        required: false
+        description: |
+          GitHub API token used in place of the default repo-level token anywhere that environment
+          variable GH_TOKEN is set. This is especially useful for downloading artifacts from other
+          private repos, which repo tokens do not have access to.
+          Must be passed explicitly by the caller (this workflow cannot look up caller secrets by name).
+      CODECOV_TOKEN:
+        description: |
+          Codecov upload token, used when 'inputs.run_codecov' is true.
+          Callers that do not use 'secrets: inherit' must pass it explicitly.
+        required: false
       script-env-secret-1-key:
         description: |
           Name of an environment variable in the environment where 'inputs.script' is run.
@@ -207,12 +211,13 @@ jobs:
     runs-on: "linux-${{ matrix.ARCH }}-gpu-${{ matrix.GPU }}-${{ matrix.DRIVER }}-1"
     continue-on-error: ${{ inputs.continue-on-error }}
     env:
+      GH_TOKEN: ${{ github.token }}
       RAPIDS_ARTIFACTS_DIR: ${{ github.workspace }}/artifacts
       RAPIDS_COVERAGE_DIR: ${{ github.workspace }}/coverage-results
       RAPIDS_DEPENDENCIES: ${{ matrix.DEPENDENCIES }}
       RAPIDS_TESTS_DIR: ${{ github.workspace }}/test-results
     container:
-      image: rapidsai/ci-conda:26.12-cuda${{ matrix.CUDA_VER }}-${{ matrix.LINUX_VER }}-py${{ matrix.PY_VER }}
+      image: rapidsai/ci-conda:27.02-cuda${{ matrix.CUDA_VER }}-${{ matrix.LINUX_VER }}-py${{ matrix.PY_VER }}
       options: ${{ inputs.container-options }}
       env:
         RAPIDS_BUILD_TYPE: ${{ inputs.build_type }}
@@ -232,6 +237,10 @@ jobs:
           fetch-depth: 0
           persist-credentials: true
 
+      # Dependency clones launched by build tooling need credentials outside the checkout.
+      # The CI image already includes gh; use the automatic job token by default.
+      - name: Configure GitHub Git authentication
+        run: gh auth setup-git --hostname github.com
       - name: Setup caller cache
         if: inputs.cache-paths != '' || inputs.cache-key-prefix != '' || inputs.cache-key-files != '' || inputs.cache-environment != ''
         uses: rapidsai/shared-actions/setup-caller-cache@20cd197d381cede1025d7fa434c4a0d5ad749b77
@@ -285,8 +294,8 @@ jobs:
               gh api /rate_limit | jq .
           fi
         env:
-          # NEEDS alternative-gh-token-secret_name - API limits need to be for whatever token is used for upload/download. Repo token may be a different pool for rate limits.
-          GH_TOKEN: ${{ inputs.alternative-gh-token-secret-name && secrets[inputs.alternative-gh-token-secret-name] || github.token }} # zizmor: ignore[overprovisioned-secrets]
+          # NEEDS alternative-gh-token - API limits need to be for whatever token is used for upload/download. Repo token may be a different pool for rate limits.
+          GH_TOKEN: ${{ secrets.alternative-gh-token || github.token }}
       # cannot put possibly-null things as keys in the 'env:' mapping, so need to process these in a script
       - name: Set secrets in script env
         run: |
@@ -312,8 +321,8 @@ jobs:
           $INPUTS_SCRIPT
         env:
           INPUTS_SCRIPT: "${{ inputs.script }}"
-          # NEEDS alternative-gh-token-secret-name - may require a token with more permissions
-          GH_TOKEN: ${{ inputs.alternative-gh-token-secret-name && secrets[inputs.alternative-gh-token-secret-name] || github.token }} # zizmor: ignore[overprovisioned-secrets]
+          # NEEDS alternative-gh-token - may require a token with more permissions
+          GH_TOKEN: ${{ secrets.alternative-gh-token || github.token }}
           # opt out of conda sharded repodata
           #
           # TODO: remove these when this is resolved: https://github.com/conda/infrastructure/issues/1286#issuecomment-4628580232

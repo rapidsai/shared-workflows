@@ -296,7 +296,11 @@ def test_dispatch_preserves_input_contracts_and_permissions(family):
         assert call["if"] == f"${{{{ needs.validate.outputs.run-{mode} == 'true' }}}}"
         assert call["uses"] == f"$/.github/workflows/{family}-{mode}.yaml"
         if mode == "ci":
-            assert call["secrets"] == "inherit"
+            declared = wrapper[True]["workflow_call"]["secrets"]
+            assert call["secrets"] == {
+                name: f"${{{{ secrets.{name} }}}}" for name in declared
+            }
+            assert set(declared) <= set(child[True]["workflow_call"]["secrets"])
         else:
             assert "secrets" not in call
         assert child["permissions"] == wrapper["permissions"]
@@ -529,24 +533,14 @@ def test_matrix_preparation_blocks_container_start_and_binds_document():
     )
 
 
-@pytest.mark.parametrize("index", [1, 2, 3])
-def test_custom_script_secrets_are_forwarded_only_to_normal_ci(index, tmp_path):
-    name = f"script-env-secret-{index}-name"
-    wrapper = load("custom-job")
-    assert name in inputs(wrapper)
-    assert wrapper["jobs"]["ci"]["with"][name] == "${{ inputs." + name + " }}"
-    assert name not in wrapper["jobs"]["candidate"]["with"]
-    step = validation_step(wrapper)
-    values = {
-        **default_values(wrapper),
-        "build_type": "release-candidate",
-        name: "TEST_CREDENTIAL",
-    }
-    result, _ = run_step(
-        step, {**step["env"], "BUILD_INPUTS_JSON": json.dumps(values)}, tmp_path
-    )
-    assert result.returncode != 0
-    assert "only to normal CI" in result.stderr
+def test_workflows_take_secret_values_not_secret_names():
+    # shared-workflows #711: a reusable workflow cannot look up its caller's secrets by name, so
+    # every secret arrives as a declared workflow_call secret and nothing indexes secrets[...].
+    for path in sorted(WORKFLOWS.glob("*.yaml")):
+        text = path.read_text()
+        assert "secrets[" not in text, path.name
+        assert "alternative-gh-token-secret-name" not in text, path.name
+        assert "script-env-secret-1-name" not in text, path.name
 
 
 @pytest.mark.parametrize(

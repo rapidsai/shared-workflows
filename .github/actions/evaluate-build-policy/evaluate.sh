@@ -29,14 +29,6 @@ shopt -s nocasematch
 candidate=false
 [[ "${build_type}" != release-candidate ]] || candidate=true
 
-if [[ "${candidate}" == true ]] && jq -e '
-  [."script-env-secret-1-name", ."script-env-secret-2-name", ."script-env-secret-3-name"]
-  | any(. != null and . != "")
-' <<<"${inputs}" >/dev/null; then
-  echo "Script environment secrets are available only to normal CI builds" >&2
-  exit 1
-fi
-
 # The candidate role is an exact allowlist (jq compares case-sensitively). Every job that assumes a
 # candidate-store role needs this policy job, so an unknown role fails before any credentials.
 if [[ "${candidate}" == true ]]; then

@@ -20,10 +20,11 @@ for suffix in \
   -javadoc.jar -javadoc.jar.asc; do
   printf 'content for %s\n' "${suffix}" > "${ARTIFACT_DIR}/example-26.08.0${suffix}"
 done
+printf 'stale checksum\n' > "${ARTIFACT_DIR}/example-26.08.0.jar.md5"
 
 cp "${SCRIPT_DIR}/mock_central_curl.sh" "${MOCK_BIN}/curl"
 chmod +x "${MOCK_BIN}/curl"
-printf '#!/usr/bin/env bash\nexit 0\n' > "${MOCK_BIN}/sleep"
+printf '#!/bin/bash\nexit 0\n' > "${MOCK_BIN}/sleep"
 chmod +x "${MOCK_BIN}/sleep"
 
 export PATH="${MOCK_BIN}:${PATH}"
@@ -31,6 +32,7 @@ export GITHUB_OUTPUT MOCK_STATE_DIR
 export MAVEN_DEPLOY_USERNAME=test-user
 export MAVEN_DEPLOY_TOKEN=test-token
 export GITHUB_REF=refs/tags/v26.08.00
+export GITHUB_SHA=0123456789012345678901234567890123456789
 
 OUTPUT_BUNDLE="${TEST_ROOT}/central-bundle.zip"
 "${SCRIPT_DIR}/maven_central_publish.sh" \
@@ -42,18 +44,15 @@ OUTPUT_BUNDLE="${TEST_ROOT}/central-bundle.zip"
 
 unzip -tq "${OUTPUT_BUNDLE}" >/dev/null
 unzip -l "${OUTPUT_BUNDLE}" | grep -F 'example-26.08.0.jar.asc.sha1'
+expected_md5=$(md5sum "${ARTIFACT_DIR}/example-26.08.0.jar" | awk '{ print $1 }')
+[[ $(unzip -p "${OUTPUT_BUNDLE}" ai/rapids/example/26.08.0/example-26.08.0.jar.md5) == "${expected_md5}" ]]
 grep -Fx 'DEPLOYMENT_ID=00000000-0000-0000-0000-000000000001' "${GITHUB_OUTPUT}"
 [[ $(wc -l < "${MOCK_STATE_DIR}/uploads.log") -eq 1 ]]
+cmp "${OUTPUT_BUNDLE}" "${MOCK_STATE_DIR}/uploaded.zip"
 grep -F 'publisher/upload?publishingType=USER_MANAGED' "${MOCK_STATE_DIR}/curl.log"
-if grep -Fq 'manual/upload/repository' "${MOCK_STATE_DIR}/curl.log"; then
-  echo "production must use the Publisher API bundle upload" >&2
-  exit 1
-fi
-[[ -f ${MOCK_STATE_DIR}/publish-requested && ! -f ${MOCK_STATE_DIR}/portal-dropped ]]
-[[ ! -f ${MOCK_STATE_DIR}/staging-dropped ]]
+[[ -f ${MOCK_STATE_DIR}/publish-requested ]]
 
 rm -f "${MOCK_STATE_DIR}"/*
-export PREEXISTING_OPEN=false
 export FAIL_UPLOAD=true
 if "${SCRIPT_DIR}/maven_central_publish.sh" \
   --input "${TEST_ROOT}/signed" \
@@ -64,7 +63,7 @@ if "${SCRIPT_DIR}/maven_central_publish.sh" \
   echo "an upload failure must fail publication" >&2
   exit 1
 fi
-[[ ! -f ${MOCK_STATE_DIR}/staging-dropped && ! -f ${MOCK_STATE_DIR}/portal-dropped ]]
+[[ ! -f ${MOCK_STATE_DIR}/publish-requested ]]
 
 export FAIL_UPLOAD=false
 export GITHUB_REF=refs/tags/v26.08.00
@@ -77,6 +76,16 @@ run_publish() {
 }
 
 rm -f "${MOCK_STATE_DIR}"/*
+# An unsigned artifact must fail at the publisher entry point, before any HTTP call.
+signature="${ARTIFACT_DIR}/example-26.08.0-javadoc.jar.asc"
+mv "${signature}" "${TEST_ROOT}/signature"
+if run_publish; then
+  echo 'an unsigned artifact must block publication' >&2
+  exit 1
+fi
+[[ ! -f ${MOCK_STATE_DIR}/curl.log ]]
+mv "${TEST_ROOT}/signature" "${signature}"
+
 export GITHUB_REF=refs/tags/v26.12.00
 if run_publish; then
   echo 'a tag/POM mismatch must block publication' >&2
@@ -91,13 +100,33 @@ fi
 [[ ! -f ${MOCK_STATE_DIR}/curl.log ]]
 export GITHUB_REF=refs/tags/v26.08.00
 
+# Source overrides must fail before upload or recovery can contact the Portal.
+if SOURCE_GIT_SHA=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa run_publish; then
+  echo 'a source override must not publish a different tagged commit' >&2
+  exit 1
+fi
+[[ ! -f ${MOCK_STATE_DIR}/curl.log ]]
+if GITHUB_SHA=invalid run_publish; then
+  echo 'an invalid tagged source SHA must fail publication' >&2
+  exit 1
+fi
+[[ ! -f ${MOCK_STATE_DIR}/curl.log ]]
+
 rm -f "${MOCK_STATE_DIR}"/*
 # A lost/failed HTTP response after acceptance must still complete successfully.
 export UNCERTAIN_PUBLISH=true
 run_publish
 grep -Fx 'DEPLOYMENT_STATE=PUBLISHED' "${GITHUB_OUTPUT}"
-[[ -f ${RECEIPT} && ! -f ${MOCK_STATE_DIR}/portal-dropped ]]
+[[ -f ${RECEIPT} ]]
 [[ $(wc -l < "${MOCK_STATE_DIR}/publish.log") -eq 1 ]]
+
+# A retained deployment must not bypass the tagged-source check on a rerun.
+rm -f "${MOCK_STATE_DIR}/curl.log"
+if SOURCE_GIT_SHA=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa run_publish; then
+  echo 'a source override must not resume another tagged commit' >&2
+  exit 1
+fi
+[[ ! -f ${MOCK_STATE_DIR}/curl.log ]]
 
 # Rerunning the same release uses its receipt, even when the output ZIP exists.
 rm -f "${MOCK_STATE_DIR}/uploads.log"
@@ -111,16 +140,6 @@ export UNCERTAIN_PUBLISH=false
 run_publish
 [[ ! -f ${MOCK_STATE_DIR}/uploads.log ]]
 [[ $(wc -l < "${MOCK_STATE_DIR}/publish.log") -eq 1 ]]
-
-# A mismatched coordinate must block promotion.
-rm -f "${MOCK_STATE_DIR}"/*
-export PORTAL_PURL='pkg:maven/ai.rapids/other@26.08.0'
-if run_publish; then
-  echo 'mismatched Portal coordinates must block publication' >&2
-  exit 1
-fi
-[[ ! -f ${MOCK_STATE_DIR}/publish.log ]]
-unset PORTAL_PURL
 
 # A failed validation/publication must not emit the success output.
 for state in FAILED VALIDATION_FAILED; do
@@ -149,8 +168,6 @@ unset AFTER_PUBLISH_STATE
 rm -f "${MOCK_STATE_DIR}"/*
 export PORTAL_STATE=PUBLISHING
 export POLL_TIMEOUT_SEC=1
-printf '#!/bin/bash\nexit 0\n' > "${MOCK_BIN}/sleep"
-chmod +x "${MOCK_BIN}/sleep"
 if run_publish; then
   echo 'publication timeout must fail the job' >&2
   exit 1
@@ -158,5 +175,47 @@ fi
 [[ ! -f ${MOCK_STATE_DIR}/uploads.log && ! -f ${MOCK_STATE_DIR}/publish.log ]]
 if grep -Fq 'DEPLOYMENT_STATE=PUBLISHED' "${GITHUB_OUTPUT}"; then exit 1; fi
 unset PORTAL_STATE POLL_TIMEOUT_SEC
+
+# Mixed JAR/POM-only bundles publish atomically and resume the same package set.
+POM_DIR="${TEST_ROOT}/signed/ai/rapids/relocated/26.08.0"
+mkdir -p "${POM_DIR}"
+printf 'POM-only\n' > "${POM_DIR}/relocated-26.08.0.pom"
+printf 'signature\n' > "${POM_DIR}/relocated-26.08.0.pom.asc"
+MANIFEST="${TEST_ROOT}/coordinates.json"
+jq -n '[{groupId: "ai.rapids", artifactId: "example", version: "26.08.0", packaging: "jar"},
+        {groupId: "ai.rapids", artifactId: "relocated", version: "26.08.0", packaging: "pom"}]' > "${MANIFEST}"
+export PORTAL_PURLS='["pkg:maven/ai.rapids/relocated@26.08.0","pkg:maven/ai.rapids/example@26.08.0"]'
+run_multi() {
+  "${SCRIPT_DIR}/maven_central_publish.sh" \
+    --input "${TEST_ROOT}/signed" --group-id ai.rapids --artifact-id example \
+    --version 26.08.0 --output-bundle "${TEST_ROOT}/multi.zip" \
+    --manifest "${MANIFEST}" --deployment-receipt "${TEST_ROOT}/multi-deployment.json"
+}
+rm -f "${MOCK_STATE_DIR}"/*
+run_multi
+unzip -l "${TEST_ROOT}/multi.zip" | grep -F 'relocated-26.08.0.pom.asc.sha1'
+jq -e '.coordinates | length == 2' "${TEST_ROOT}/multi-deployment.json"
+rm -f "${MOCK_STATE_DIR}/uploads.log"
+run_multi
+[[ ! -f ${MOCK_STATE_DIR}/uploads.log ]]
+for purls in \
+  '["pkg:maven/ai.rapids/example@26.08.0"]' \
+  '["pkg:maven/ai.rapids/relocated@26.08.0","pkg:maven/ai.rapids/example@26.08.0","pkg:maven/ai.rapids/extra@26.08.0"]' \
+  '["pkg:maven/ai.rapids/relocated@26.08.0","pkg:maven/ai.rapids/example@26.08.0","pkg:maven/ai.rapids/example@26.08.0"]'; do
+  rm -f "${MOCK_STATE_DIR}"/*
+  export PORTAL_PURLS=${purls}
+  if run_multi; then echo 'a different Portal package set must fail' >&2; exit 1; fi
+  [[ ! -f ${MOCK_STATE_DIR}/publish.log && ! -f ${MOCK_STATE_DIR}/uploads.log ]]
+done
+
+# Removing a coordinate from the manifest cannot silently omit it from checks.
+jq '.[0:1]' "${MANIFEST}" > "${MANIFEST}.partial"
+mv "${MANIFEST}.partial" "${MANIFEST}"
+rm -f "${MOCK_STATE_DIR}"/*
+if run_multi; then echo 'incomplete manifest must fail' >&2; exit 1; fi
+[[ ! -f ${MOCK_STATE_DIR}/curl.log ]]
+rm -rf "${POM_DIR}"
+if run_multi; then echo 'changed receipt package set must fail' >&2; exit 1; fi
+[[ ! -f ${MOCK_STATE_DIR}/curl.log ]]
 
 echo "Maven Central publish integration test passed"

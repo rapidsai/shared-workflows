@@ -1,6 +1,12 @@
 # Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 on:
   workflow_call:
+    outputs:
+      docs-preview-urls:
+        description: |
+          JSON object mapping docs project name to its PR preview URL, written by
+          rapids-upload-docs (gha-tools) on pull-request builds. Empty otherwise.
+        value: ${{ jobs.build.outputs.docs-preview-urls }}
     inputs:
       build_type:
         description: "One of: [branch, nightly, pull-request]"
@@ -43,7 +49,7 @@ on:
       container_image:
         description: "Container image URI"
         type: string
-        default: "rapidsai/ci-conda:26.12-latest"
+        default: "rapidsai/ci-conda:27.02-latest"
       container-options:
         description: |
           Command-line arguments passed to 'docker run' when starting the container this workflow runs in.
@@ -93,37 +99,11 @@ on:
         required: false
         description: |
           The name of the secret that contains the token used to authenticate with the RAPIDS Build Engineering sccache-dist build cluster.
-      alternative-gh-token-secret-name:
-        type: string
-        required: false
-        description: |
-          If provided, should contain the name of a secret in the repo which holds a GitHub API token.
-          When this is non-empty, that secret's value is used in place of the default repo-level token
-          anywhere that environment variable GH_TOKEN is set. This is especially useful for downloading
-          artifacts from other private repos, which repo tokens do not have access to.
       requires_license_builder:
         description: "Whether to ensure license builder scripts are provided in 'tools/'"
         default: false
         type: boolean
         required: false
-      script-env-secret-1-name:
-        type: string
-        required: false
-        description: |
-          Name of a secret available to this workflow (e.g. via 'secrets: inherit').
-          Its value is exported to the environment where 'inputs.script' is run, under the same name.
-      script-env-secret-2-name:
-        type: string
-        required: false
-        description: |
-          Name of a secret available to this workflow (e.g. via 'secrets: inherit').
-          Its value is exported to the environment where 'inputs.script' is run, under the same name.
-      script-env-secret-3-name:
-        type: string
-        required: false
-        description: |
-          Name of a secret available to this workflow (e.g. via 'secrets: inherit').
-          Its value is exported to the environment where 'inputs.script' is run, under the same name.
 
     secrets:
       script-env-secret-1-key:
@@ -156,6 +136,13 @@ on:
           Secret value.
           Will be available via an environment variable named by 'secrets.script-env-secret-3-key'.
         required: false
+      alternative-gh-token:
+        required: false
+        description: |
+          GitHub API token used in place of the default repo-level token anywhere that environment
+          variable GH_TOKEN is set. This is especially useful for downloading artifacts from other
+          private repos, which repo tokens do not have access to.
+          Must be passed explicitly by the caller (this workflow cannot look up caller secrets by name).
 
 defaults:
   run:
@@ -190,6 +177,8 @@ jobs:
       fail-fast: false
     runs-on: "linux-${{ inputs.arch }}-${{ inputs.node_type }}"
     continue-on-error: ${{ inputs.continue-on-error }}
+    outputs:
+      docs-preview-urls: ${{ steps.run-script.outputs.docs-preview-urls }}
     env:
       RAPIDS_ARTIFACTS_DIR: ${{ github.workspace }}/artifacts
     container:
@@ -259,8 +248,8 @@ jobs:
               gh api /rate_limit | jq .
           fi
         env:
-          # NEEDS alternative-gh-token-secret_name - API limits need to be for whatever token is used for upload/download. Repo token may be a different pool for rate limits.
-          GH_TOKEN: ${{ inputs.alternative-gh-token-secret-name && secrets[inputs.alternative-gh-token-secret-name] || github.token }} # zizmor: ignore[overprovisioned-secrets]
+          # NEEDS alternative-gh-token - API limits need to be for whatever token is used for upload/download. Repo token may be a different pool for rate limits.
+          GH_TOKEN: ${{ secrets.alternative-gh-token || github.token }}
       - name: Get RAPIDS License Builder
         if: ${{ inputs.requires_license_builder }}
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -294,19 +283,20 @@ jobs:
           set_env_var '2' "${SECRET_2_NAME}" "${SECRET_2_VALUE}"
           set_env_var '3' "${SECRET_3_NAME}" "${SECRET_3_VALUE}"
         env:
-          SECRET_1_NAME: ${{ secrets.script-env-secret-1-key || inputs.script-env-secret-1-name }}
-          SECRET_1_VALUE: ${{ secrets.script-env-secret-1-value || (inputs.script-env-secret-1-name && secrets[inputs.script-env-secret-1-name]) || '' }} # zizmor: ignore[overprovisioned-secrets]
-          SECRET_2_NAME: ${{ secrets.script-env-secret-2-key || inputs.script-env-secret-2-name }}
-          SECRET_2_VALUE: ${{ secrets.script-env-secret-2-value || (inputs.script-env-secret-2-name && secrets[inputs.script-env-secret-2-name]) || '' }} # zizmor: ignore[overprovisioned-secrets]
-          SECRET_3_NAME: ${{ secrets.script-env-secret-3-key || inputs.script-env-secret-3-name }}
-          SECRET_3_VALUE: ${{ secrets.script-env-secret-3-value || (inputs.script-env-secret-3-name && secrets[inputs.script-env-secret-3-name]) || '' }} # zizmor: ignore[overprovisioned-secrets]
+          SECRET_1_NAME: ${{ secrets.script-env-secret-1-key }}
+          SECRET_1_VALUE: ${{ secrets.script-env-secret-1-value }}
+          SECRET_2_NAME: ${{ secrets.script-env-secret-2-key }}
+          SECRET_2_VALUE: ${{ secrets.script-env-secret-2-value }}
+          SECRET_3_NAME: ${{ secrets.script-env-secret-3-key }}
+          SECRET_3_VALUE: ${{ secrets.script-env-secret-3-value }}
       - name: Run script
+        id: run-script
         run: |
           ulimit -n "$(ulimit -Hn)"
           $INPUTS_SCRIPT
         env:
-          # NEEDS alternative-gh-token-secret-name - may require a token with more permissions
-          GH_TOKEN: ${{ inputs.alternative-gh-token-secret-name && secrets[inputs.alternative-gh-token-secret-name] || github.token }} # zizmor: ignore[overprovisioned-secrets]
+          # NEEDS alternative-gh-token - may require a token with more permissions
+          GH_TOKEN: ${{ secrets.alternative-gh-token || github.token }}
           INPUTS_SCRIPT: ${{ inputs.script }}
           # opt out of conda sharded repodata
           #
