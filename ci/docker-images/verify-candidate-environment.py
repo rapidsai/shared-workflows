@@ -1,5 +1,5 @@
 # Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
-"""Reject public substitutes for installed train-owned Conda packages.
+"""Reject public substitutes for installed train-owned Conda packages, and unreviewed external components.
 
 Ported from rapidsai/docker's release-test-build-system-enrollment branch
 (context/scripts/verify-candidate-environment.py). The candidate build copies this file into the image build context
@@ -28,6 +28,18 @@ def verify_environment(receipts, records):
         expected = receipts["packages"].get(relative)
         if not expected or expected["name"] != name or expected["sha256"] != record.get("sha256"):
             raise ValueError(f"installed package does not match the candidate bytes: {name}")
+    # External components are not train-built: each must be its reviewed release from its published channel.
+    for name, pin in receipts.get("external", {}).items():
+        record = installed.get(name)
+        if record is None:
+            continue
+        url = urlparse(record.get("url", ""))
+        channel = url.path.lstrip("/").split("/", 1)[0] if url.scheme == "https" else None
+        if url.netloc != "conda.anaconda.org" or channel != pin["channel"] or record.get("version") != pin["version"]:
+            raise ValueError(
+                f"external component {name} {record.get('version')} came from {record.get('url')!r}, "
+                f"not its reviewed release {pin['version']} from {pin['channel']}"
+            )
 
 
 def main():
