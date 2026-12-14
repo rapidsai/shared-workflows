@@ -1282,3 +1282,58 @@ def test_an_aggregate_channel_without_an_index_is_refused_and_stages_nothing(tmp
     with pytest.raises(ValueError, match="no repodata.json"):
         candidate.stage_aggregate_channel(channel, staged)
     assert not staged.exists()
+
+
+def _row_channel(tmp_path):
+    builds = {
+        "linux-64": {
+            "libcudf-1-cuda13_0.conda": "cuda13_0",
+            "libcudf-1-cuda12_0.conda": "cuda12_0",
+            "cudf-1-cuda13_py313_0.conda": "cuda13_py313_0",
+            "cudf-1-cuda13_py312_0.conda": "cuda13_py312_0",
+            "plain-1-0.conda": "0",
+        },
+        "linux-aarch64": {"libcudf-1-cuda13_0.conda": "cuda13_0"},
+        "noarch": {"rapids-1-cuda13_202612110100_abc.conda": "cuda13_202612110100_abc", "tool-1-py_0.conda": "py_0"},
+    }
+    channel = tmp_path / "channel"
+    for subdir, files in builds.items():
+        (channel / subdir).mkdir(parents=True)
+        records = {name: {"name": name.split("-")[0], "build": build} for name, build in files.items()}
+        (channel / subdir / "repodata.json").write_text(json.dumps({"packages.conda": records}))
+        for name in files:
+            (channel / subdir / name).write_bytes(b"archive")
+    return channel
+
+
+def test_a_row_keeps_only_its_platform_cuda_major_and_python_archives(tmp_path):
+    channel = _row_channel(tmp_path)
+    staged = tmp_path / "staged"
+    platform, cuda_major, python_tag = candidate.row_package_filter("amd64", "13.4.3", "3.13")
+    kept, dropped = candidate.prune_candidate_channel(channel, staged, platform, cuda_major, python_tag)
+    found = sorted(str(p.relative_to(staged)) for p in staged.rglob("*") if p.is_file())
+    assert found == [
+        "linux-64/cudf-1-cuda13_py313_0.conda",
+        "linux-64/libcudf-1-cuda13_0.conda",
+        "linux-64/plain-1-0.conda",
+        "noarch/rapids-1-cuda13_202612110100_abc.conda",
+        "noarch/tool-1-py_0.conda",
+    ]
+    assert (kept, dropped) == (5, 2)
+
+
+def test_an_arm_row_never_receives_x86_archives(tmp_path):
+    channel = _row_channel(tmp_path)
+    staged = tmp_path / "staged"
+    platform, cuda_major, python_tag = candidate.row_package_filter("arm64", "13.4.3", "3.13")
+    candidate.prune_candidate_channel(channel, staged, platform, cuda_major, python_tag)
+    assert not (staged / "linux-64").exists()
+    assert (staged / "linux-aarch64/libcudf-1-cuda13_0.conda").is_file()
+
+
+@pytest.mark.parametrize(
+    "arguments", [("riscv64", "13.4.3", "3.13"), ("amd64", "13;x", "3.13"), ("amd64", "13.4.3", "3.13;x")]
+)
+def test_an_invalid_row_filter_is_refused(arguments):
+    with pytest.raises(ValueError):
+        candidate.row_package_filter(*arguments)

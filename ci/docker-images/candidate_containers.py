@@ -306,7 +306,49 @@ def stage_aggregate_channel(channel, destination):
         shutil.copy2(index, destination / index.parent.name / index.name)
 
 
-def prepare_context(root, train, source_inputs, channel, gha_tools, arch, cuda, kind, datetime_string):
+def row_package_filter(arch, cuda, python):
+    """The (platform, CUDA tag, Python tag) that decide which channel archives one image row can install."""
+    platforms = {"amd64": "linux-64", "arm64": "linux-aarch64"}
+    if arch not in platforms:
+        raise ValueError(f"unsupported container architecture {arch!r}")
+    if not re.fullmatch(r"[0-9]+(\.[0-9]+)*", cuda):
+        raise ValueError("invalid CUDA version")
+    if not re.fullmatch(r"[0-9]+\.[0-9]+", python):
+        raise ValueError("invalid Python version")
+    return platforms[arch], cuda.split(".")[0], "py" + python.replace(".", "")
+
+
+def prune_candidate_channel(channel, destination, platform, cuda_major, python_tag):
+    """Copy the archives one image row can install from the indexed channel, and return (kept, dropped) counts.
+
+    Only the row's platform and noarch are kept. Within them an archive is dropped only when its build string names
+    a different CUDA major (`cuda12`) or Python minor (`py312`) as a whole `_`-separated token; a build that names
+    neither is kept. Dropping every build of a train-owned name is not silent: conda cannot then take that name from
+    the channel, and verify-candidate-environment rejects a public substitute. The caller re-indexes `destination`.
+    """
+    channel, destination = Path(channel), Path(destination)
+    kept = dropped = 0
+    for subdir in (platform, "noarch"):
+        index = channel / subdir / "repodata.json"
+        if not index.exists():
+            continue
+        document = json.loads(index.read_text())
+        (destination / subdir).mkdir(parents=True)
+        for filename, record in {**document.get("packages", {}), **document.get("packages.conda", {})}.items():
+            if Path(filename).name != filename:
+                raise ValueError("private channel has an invalid package filename")
+            tokens = str(record.get("build", "")).split("_")
+            cuda_tags = {token for token in tokens if re.fullmatch(r"cuda[0-9]+", token)}
+            python_tags = {token for token in tokens if re.fullmatch(r"py[0-9]+", token)}
+            if (cuda_tags and f"cuda{cuda_major}" not in cuda_tags) or (python_tags and python_tag not in python_tags):
+                dropped += 1
+                continue
+            shutil.copy2(channel / subdir / filename, destination / subdir / filename)
+            kept += 1
+    return kept, dropped
+
+
+def prepare_context(root, train, source_inputs, channel, gha_tools, arch, cuda, kind, datetime_string, python):
     """Build the `rapids` metapackage from the frozen integration source and stage the candidate image context."""
     import yaml  # only the build row needs it; the plan and index jobs run on a bare Python
 
@@ -350,7 +392,12 @@ def prepare_context(root, train, source_inputs, channel, gha_tools, arch, cuda, 
     shutil.copy2(outputs[0], channel / "noarch" / outputs[0].name)
     # rattler-index is installed by the caller; public RAPIDS channels serve only the train's external components.
     run(["rattler-index", "fs", "--max-parallel", "1", str(channel)], cwd=root)
-    shutil.copytree(channel, context / "candidate-channel", symlinks=False)
+    platform, cuda_major, python_tag = row_package_filter(arch, cuda, python)
+    kept, dropped = prune_candidate_channel(channel, context / "candidate-channel", platform, cuda_major, python_tag)
+    if not list((context / "candidate-channel" / "noarch").glob("rapids-*.conda")):
+        raise ValueError("the pruned candidate channel lost the RAPIDS aggregate")
+    print(f"candidate channel for {platform} cuda{cuda_major} {python_tag}: kept {kept} archives, dropped {dropped}")
+    run(["rattler-index", "fs", "--max-parallel", "1", str(context / "candidate-channel")], cwd=root)
     for member in (context / "candidate-channel").rglob("*"):
         member.chmod(0o755 if member.is_dir() else 0o644)
     (context / "condarc").write_text(candidate_condarc(external_channels))
@@ -406,6 +453,7 @@ def main(argv=None):
     parser.add_argument("--arch")
     parser.add_argument("--cuda-version")
     parser.add_argument("--kind")
+    parser.add_argument("--python-version")
     args = parser.parse_args(argv)
     root = args.docker_root.resolve()
     if args.command == "index-matrix":
@@ -424,6 +472,8 @@ def main(argv=None):
         )
         index_matrix(given)
     else:
+        if not args.python_version:
+            raise ValueError("prepare needs --python-version")
         prepare_context(
             root,
             train,
@@ -434,6 +484,7 @@ def main(argv=None):
             args.cuda_version,
             args.kind,
             os.environ["RAPIDS_DATETIME_STRING"],
+            args.python_version,
         )
 
 

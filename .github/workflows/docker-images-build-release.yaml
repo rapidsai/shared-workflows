@@ -270,12 +270,14 @@ jobs:
           KIND: ${{ matrix.KIND }}
           ARCH: ${{ matrix.ARCH }}
           CUDA_VER: ${{ matrix.CUDA_VER }}
+          PYTHON_VER: ${{ matrix.PYTHON_VER }}
         run: |
           set -euo pipefail
           # Builds the `rapids` metapackage from the frozen integration source into the private channel, then stages
           # the channel, the frozen gha-tools, package receipts and the hooked Dockerfile under .candidate-state/.
           python3 shared-workflows/ci/docker-images/candidate_containers.py prepare --docker-root . \
-            --train-file "${RAPIDS_RELEASE_CANDIDATE_TRAIN_FILE}" --arch "${ARCH}" --cuda-version "${CUDA_VER}" --kind "${KIND}"
+            --train-file "${RAPIDS_RELEASE_CANDIDATE_TRAIN_FILE}" --arch "${ARCH}" --cuda-version "${CUDA_VER}" \
+            --python-version "${PYTHON_VER}" --kind "${KIND}"
       - name: Set up Docker Context for Buildx
         if: ${{ steps.row-reuse.outputs.reused != 'true' }}
         run: docker context create builders
