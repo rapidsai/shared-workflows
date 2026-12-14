@@ -290,6 +290,22 @@ def aggregate_dockerfile(miniforge, version, cuda, datetime_string, arch, extern
     )
 
 
+def stage_aggregate_channel(channel, destination):
+    """Copy only the channel's repodata into the aggregate build's context.
+
+    The metapackage's host dependencies come from conda-forge and its run dependencies are never installed, so the
+    build reads the channel's index but no archive. Sending every train archive took 216 s for 14 GB per image row
+    (run 49369699589). A host dependency that did need a private archive would fail on the missing file.
+    """
+    channel, destination = Path(channel), Path(destination)
+    indexes = sorted(channel.glob("*/repodata.json"))
+    if not indexes:
+        raise ValueError("private candidate Conda channel has no repodata.json to stage")
+    for index in indexes:
+        (destination / index.parent.name).mkdir(parents=True)
+        shutil.copy2(index, destination / index.parent.name / index.name)
+
+
 def prepare_context(root, train, source_inputs, channel, gha_tools, arch, cuda, kind, datetime_string):
     """Build the `rapids` metapackage from the frozen integration source and stage the candidate image context."""
     import yaml  # only the build row needs it; the plan and index jobs run on a bare Python
@@ -306,7 +322,7 @@ def prepare_context(root, train, source_inputs, channel, gha_tools, arch, cuda, 
     aggregate = work / "aggregate"
     aggregate.mkdir()
     checkout_source(sources[INTEGRATION], aggregate / "integration", root)
-    shutil.copytree(channel, aggregate / "channel", symlinks=False)
+    stage_aggregate_channel(channel, aggregate / "channel")
     version = train["version_contract"]["package_versions"]["conda"]
     miniforge = str(yaml.safe_load((root / "versions.yaml").read_text())["MINIFORGE_VER"])
     external_packages = external_conda_packages(train)

@@ -1258,3 +1258,27 @@ def test_an_invalid_aggregate_input_is_refused(overrides):
         candidate.aggregate_dockerfile(
             values["miniforge"], values["version"], values["cuda"], values["datetime"], values["arch"]
         )
+
+
+def test_the_aggregate_build_context_gets_the_channel_index_and_no_archive(tmp_path):
+    channel = tmp_path / "channel"
+    for subdir in ("noarch", "linux-64"):
+        (channel / subdir).mkdir(parents=True)
+        (channel / subdir / "repodata.json").write_text("{}")
+        (channel / subdir / "pkg-1-0.conda").write_bytes(b"archive")
+    staged = tmp_path / "aggregate-channel"
+    candidate.stage_aggregate_channel(channel, staged)
+    assert sorted(str(p.relative_to(staged)) for p in staged.rglob("*") if p.is_file()) == [
+        "linux-64/repodata.json",
+        "noarch/repodata.json",
+    ]
+
+
+def test_an_aggregate_channel_without_an_index_is_refused_and_stages_nothing(tmp_path):
+    channel = tmp_path / "channel"
+    (channel / "noarch").mkdir(parents=True)
+    (channel / "noarch" / "pkg-1-0.conda").write_bytes(b"archive")
+    staged = tmp_path / "aggregate-channel"
+    with pytest.raises(ValueError, match="no repodata.json"):
+        candidate.stage_aggregate_channel(channel, staged)
+    assert not staged.exists()
