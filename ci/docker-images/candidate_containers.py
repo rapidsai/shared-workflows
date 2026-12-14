@@ -191,7 +191,46 @@ def candidate_dockerfile(source, dfg_source, metadata_source, version):
     )
 
 
-def package_receipts(channel, owned_names, required):
+# Channels an external component may be published to. Never a nightly channel.
+EXTERNAL_CONDA_CHANNELS = frozenset({"rapidsai"})
+
+
+def external_conda_packages(train):
+    """The train's external components' Conda packages: {name: {version, channel}}, validated.
+
+    External components release on their own schedule; the train records each one's reviewed exact version and the
+    channel it is published to, and never builds it.
+    """
+    components = train.get("external_components", {})
+    if not isinstance(components, dict):
+        raise ValueError("release train external component record must be a mapping")
+    packages = {}
+    for repository, component in sorted(components.items()):
+        version, channel = component.get("version"), component.get("conda_channel")
+        if not isinstance(version, str) or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
+            raise ValueError(f"external component {repository!r} has no exact version")
+        if channel not in EXTERNAL_CONDA_CHANNELS:
+            raise ValueError(f"external component {repository!r} names an unreviewed Conda channel {channel!r}")
+        for name in component.get("conda_packages", []):
+            packages[name] = {"version": version, "channel": channel}
+    return packages
+
+
+def external_conda_channels(train):
+    """The Conda channels the train's external components come from, to read after conda-forge."""
+    return tuple(sorted({package["channel"] for package in external_conda_packages(train).values()}))
+
+
+def candidate_condarc(external_channels):
+    """The image's condarc: the private candidate channel, conda-forge, then any external component channel."""
+    for channel in external_channels:
+        if channel not in EXTERNAL_CONDA_CHANNELS:
+            raise ValueError(f"unreviewed external component Conda channel {channel!r}")
+    listed = "".join(f"  - {channel}\n" for channel in ("file:///candidate-channel", "conda-forge", *external_channels))
+    return f"auto_update_conda: false\nchannel_priority: strict\nchannels:\n{listed}"
+
+
+def package_receipts(channel, owned_names, required, external=None):
     packages = {}
     for platform in ("linux-64", "linux-aarch64", "noarch"):
         index = channel / platform / "repodata.json"
@@ -207,6 +246,7 @@ def package_receipts(channel, owned_names, required):
         "owned_names": sorted(owned_names | {"rapids"}),
         "required": required,
         "packages": packages,
+        **({"external": dict(sorted(external.items()))} if external else {}),
     }
 
 
@@ -220,7 +260,7 @@ def validated_sources(train, source_inputs):
     return sources
 
 
-def aggregate_dockerfile(miniforge, version, cuda, datetime_string, arch):
+def aggregate_dockerfile(miniforge, version, cuda, datetime_string, arch, external_channels=()):
     """Build integration's rapids metapackage from the train's channel, as integration's ci/build_python.sh does.
 
     integration has had no conda/recipes/versions.yaml since #884, so no variant file is named.
@@ -234,13 +274,18 @@ def aggregate_dockerfile(miniforge, version, cuda, datetime_string, arch):
     host_platforms = {"amd64": "linux-64", "arm64": "linux-aarch64"}
     if arch not in host_platforms:
         raise ValueError(f"unsupported aggregate architecture {arch!r}")
+    for channel in external_channels:
+        if channel not in EXTERNAL_CONDA_CHANNELS:
+            raise ValueError(f"unreviewed external component Conda channel {channel!r}")
+    external = "".join(f"--channel {channel} " for channel in external_channels)
     return (
         f"FROM condaforge/miniforge3:{miniforge} AS aggregate\n"
         "COPY integration /source\nCOPY channel /channel\nWORKDIR /source\n"
         f"ENV RAPIDS_PACKAGE_VERSION={version} RAPIDS_CUDA_VERSION={cuda} RAPIDS_DATETIME_STRING={datetime_string}\n"
         "RUN conda install -y --override-channels -c conda-forge rattler-build=0.76.1 && "
         "rattler-build build --experimental --recipe conda/recipes/rapids "
-        f"--channel /channel --channel conda-forge --host-platform {host_platforms[arch]} --test skip --output-dir /out\n"
+        f"--channel /channel --channel conda-forge {external}--host-platform {host_platforms[arch]} "
+        "--test skip --output-dir /out\n"
         "FROM scratch\nCOPY --from=aggregate /out/noarch /noarch\n"
     )
 
@@ -264,7 +309,11 @@ def prepare_context(root, train, source_inputs, channel, gha_tools, arch, cuda, 
     shutil.copytree(channel, aggregate / "channel", symlinks=False)
     version = train["version_contract"]["package_versions"]["conda"]
     miniforge = str(yaml.safe_load((root / "versions.yaml").read_text())["MINIFORGE_VER"])
-    (aggregate / "Dockerfile").write_text(aggregate_dockerfile(miniforge, version, cuda, datetime_string, arch))
+    external_packages = external_conda_packages(train)
+    external_channels = external_conda_channels(train)
+    (aggregate / "Dockerfile").write_text(
+        aggregate_dockerfile(miniforge, version, cuda, datetime_string, arch, external_channels)
+    )
     run(
         [
             "docker",
@@ -283,14 +332,12 @@ def prepare_context(root, train, source_inputs, channel, gha_tools, arch, cuda, 
     if len(outputs) != 1:
         raise ValueError("frozen integration recipe did not produce exactly one RAPIDS aggregate")
     shutil.copy2(outputs[0], channel / "noarch" / outputs[0].name)
-    # rattler-index is installed by the caller; no public RAPIDS channels are used.
+    # rattler-index is installed by the caller; public RAPIDS channels serve only the train's external components.
     run(["rattler-index", "fs", "--max-parallel", "1", str(channel)], cwd=root)
     shutil.copytree(channel, context / "candidate-channel", symlinks=False)
     for member in (context / "candidate-channel").rglob("*"):
         member.chmod(0o755 if member.is_dir() else 0o644)
-    (context / "condarc").write_text(
-        "auto_update_conda: false\nchannel_priority: strict\nchannels:\n  - file:///candidate-channel\n  - conda-forge\n"
-    )
+    (context / "condarc").write_text(candidate_condarc(external_channels))
     manifest = {
         "schema_version": 1,
         "source_revisions": {name: source["revision"] for name, source in sources.items()},
@@ -315,7 +362,7 @@ def prepare_context(root, train, source_inputs, channel, gha_tools, arch, cuda, 
     owned = {
         package for unit in train["release_units"] if unit["artifact_family"] == "conda" for package in unit["packages"]
     }
-    receipts = package_receipts(channel, owned, ["rapids", "rapids-cli"])
+    receipts = package_receipts(channel, owned, ["rapids", "rapids-cli"], external_packages)
     (context / "candidate-package-receipts.json").write_text(json.dumps(receipts, sort_keys=True) + "\n")
     text = candidate_dockerfile(
         (root / "Dockerfile").read_text(),
