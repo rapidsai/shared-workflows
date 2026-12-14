@@ -1,8 +1,8 @@
 # Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 """rapidsai/docker's base and notebooks images build from the frozen train and publish as one OCI index per variant.
 
-Each row builds one architecture on a native runner, FROM the private candidate conda channel, and pushes the image to
-private GHCR by digest. The `index` job runs only when both architectures of a variant succeeded, assembles one OCI
+Each row builds one architecture of one CUDA major on a native runner, FROM the private candidate conda channel: base,
+then notebooks on that same base in the same builder, pushing both images to private GHCR by digest. The `index` job runs only when both architectures of a variant succeeded, assembles one OCI
 index from exactly those two manifests, reads it back by digest and records it. Build names are the ones the train
 freeze emits: `<YY.MM>-cuda<major>[-<arch>]`, with the index identity `linux/amd64+linux/arm64`.
 """
@@ -307,7 +307,6 @@ def test_a_train_that_does_not_freeze_these_inputs_is_refused_and_writes_nothing
 
 def name_image(tmp_path, **overrides):
     env = {
-        "KIND": "base",
         "CUDA_TAG": "12",
         "ARCH": "amd64",
         "TRAIN_SHA256": TRAIN,
@@ -320,22 +319,21 @@ def name_image(tmp_path, **overrides):
 def test_image_and_cache_names_are_private_and_bound_to_the_train_and_row(tmp_path):
     result, out = name_image(tmp_path)
     assert result.returncode == 0, result.stderr
+    # One row names both of its images; they share the row's build name and its one layer cache.
     assert out == {
-        "image": f"ghcr.io/rapidsai/release-candidates/base:{TRAIN}-26.12-cuda12-amd64",
-        "cache": "ghcr.io/rapidsai/release-candidates/buildcache:base-cuda12-amd64",
+        "base-image": f"ghcr.io/rapidsai/release-candidates/base:{TRAIN}-26.12-cuda12-amd64",
+        "notebooks-image": f"ghcr.io/rapidsai/release-candidates/notebooks:{TRAIN}-26.12-cuda12-amd64",
+        "cache": "ghcr.io/rapidsai/release-candidates/buildcache:cuda12-amd64",
         "build": "26.12-cuda12-amd64",
     }
     (tmp_path / "n").mkdir()
-    result, out = name_image(tmp_path / "n", KIND="notebooks", CUDA_TAG="13", ARCH="arm64")
-    assert out["image"] == f"ghcr.io/rapidsai/release-candidates/notebooks:{TRAIN}-26.12-cuda13-arm64"
+    result, out = name_image(tmp_path / "n", CUDA_TAG="13", ARCH="arm64")
+    assert out["notebooks-image"] == f"ghcr.io/rapidsai/release-candidates/notebooks:{TRAIN}-26.12-cuda13-arm64"
 
 
 @pytest.mark.parametrize(
     "overrides",
     [
-        {"KIND": "cuvs-bench"},
-        {"KIND": "cuvs-bench-cpu"},
-        {"KIND": "base/../x"},
         {"CUDA_TAG": "12.9"},
         {"CUDA_TAG": ""},
         {"ARCH": "riscv"},
@@ -349,28 +347,62 @@ def test_unexpected_names_fail_without_output(tmp_path, overrides):
     assert out == {}
 
 
-def test_the_build_writes_only_the_private_ghcr_image_and_never_a_docker_hub_tag():
-    _, build = step("build", "build")
+KINDS = ("base", "notebooks")
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_each_build_writes_only_its_private_ghcr_image_and_never_a_docker_hub_tag(kind):
+    _, build = step("build", f"build-{kind}")
     assert "tags" not in build["with"]
     assert build["with"]["push"] is False
     outputs = [line.strip() for line in build["with"]["outputs"].strip().splitlines()]
-    assert outputs == ["type=registry,name=${{ steps.ghcr.outputs.image }},oci-mediatypes=true"]
+    assert outputs == [f"type=registry,name=${{{{ steps.ghcr.outputs.{kind}-image }}}},oci-mediatypes=true"]
     assert build["with"]["platforms"] == "linux/${{ matrix.ARCH }}"
     assert build["with"]["provenance"] is False
     assert "docker.io" not in json.dumps(build["with"])
 
 
-def test_the_build_uses_the_candidate_dockerfile_and_context_not_the_public_dockerfile():
-    _, build = step("build", "build")
+@pytest.mark.parametrize("kind", KINDS)
+def test_each_build_uses_the_candidate_dockerfile_and_context_not_the_public_dockerfile(kind):
+    _, build = step("build", f"build-{kind}")
     assert build["with"]["file"] == ".candidate-state/candidate.Dockerfile"
     assert build["with"]["context"] == "context"
-    assert build["with"]["target"] == "${{ matrix.KIND }}"
+    assert build["with"]["target"] == kind
+
+
+def test_notebooks_builds_after_base_in_the_same_job_and_builder_with_the_same_inputs():
+    base_index, base = step("build", "build-base")
+    notebooks_index, notebooks = step("build", "build-notebooks")
+    assert base_index < notebooks_index
+    # Nothing between them may set up another builder: notebooks reuses the base stage the first build left in it.
+    between = job("build")["steps"][base_index + 1 : notebooks_index]
+    assert not [
+        s
+        for s in between
+        if "setup-buildx-action" in str(s.get("uses", "")) or "docker context" in str(s.get("run", ""))
+    ]
+    for key in ("context", "file", "platforms", "build-args", "cache-from", "pull"):
+        assert base["with"][key] == notebooks["with"][key], key
+    assert base["uses"] == notebooks["uses"]
+
+
+def test_the_row_has_no_kind_column_and_the_context_is_staged_once_for_both_images():
+    build = job("build")
+    assert build["name"] == "base and notebooks, CUDA ${{ matrix.CUDA_VER }}, ${{ matrix.ARCH }}"
+    assert "matrix.KIND" not in json.dumps(build)
+    _, context = step("build", "context")
+    assert "--kind" not in context["run"]
+
+
+def test_prepare_no_longer_takes_a_kind():
+    with pytest.raises(SystemExit):
+        candidate.main(["prepare", "--kind", "base"])
 
 
 def test_ghcr_login_uses_the_runs_own_token_after_docker_config_is_isolated():
     isolate, _ = step("build", "Isolate Docker registry configuration")
     login_index, login = step("build", "Log in to GHCR for candidate images")
-    build_index, _ = step("build", "build")
+    build_index, _ = step("build", "build-base")
     assert isolate < login_index < build_index
     assert login["with"] == {
         "registry": "ghcr.io",
@@ -399,40 +431,81 @@ def test_build_steps_run_in_order_row_check_then_inputs_then_context_then_build_
             "ghcr",
             "context",
             "args",
-            "build",
+            "build-base",
+            "build-notebooks",
             "record",
-            "Upload the image record for the index job",
+            "Upload the base image record for the index job",
+            "Upload the notebooks image record for the index job",
             "Publish run-bound private image catalog",
         )
     ]
     assert order == sorted(order)
 
 
-MANIFEST = (
-    b'{"schemaVersion":2,"mediaType":"application/vnd.oci.image.manifest.v1+json",'
-    b'"config":{"mediaType":"application/vnd.oci.image.config.v1+json","digest":"sha256:'
-    + b"c" * 64
-    + b'","size":7},"layers":[]}'
-)
-DIGEST = "sha256:" + hashlib.sha256(MANIFEST).hexdigest()
-IMAGE = f"ghcr.io/rapidsai/release-candidates/base:{TRAIN}-26.12-cuda12-amd64"
+def manifest(config, layers):
+    """A single-arch OCI image manifest with the given config digest character and layer digest characters."""
+    return json.dumps(
+        {
+            "schemaVersion": 2,
+            "mediaType": "application/vnd.oci.image.manifest.v1+json",
+            "config": {
+                "mediaType": "application/vnd.oci.image.config.v1+json",
+                "digest": "sha256:" + config * 64,
+                "size": 7,
+            },
+            "layers": [
+                {
+                    "mediaType": "application/vnd.oci.image.layer.v1.tar+gzip",
+                    "digest": "sha256:" + layer * 64,
+                    "size": 9,
+                }
+                for layer in layers
+            ],
+        },
+        separators=(",", ":"),
+    ).encode()
 
 
-def write_record(tmp_path, *, manifest=MANIFEST, digest=DIGEST, trailing_newline=False, **overrides):
+BASE_MANIFEST = manifest("c", "01")
+NOTEBOOKS_MANIFEST = manifest("d", "0123")
+
+
+def digest_of(data):
+    return "sha256:" + hashlib.sha256(data).hexdigest()
+
+
+def image_ref(kind, cuda="12", arch="amd64"):
+    return f"ghcr.io/rapidsai/release-candidates/{kind}:{TRAIN}-26.12-cuda{cuda}-{arch}"
+
+
+def write_records(tmp_path, *, manifests=None, digests=None, trailing_newline=False, **overrides):
+    """Run the record step against a fake docker that serves each manifest by the digest it is asked for."""
+    manifests = {"base": BASE_MANIFEST, "notebooks": NOTEBOOKS_MANIFEST, **(manifests or {})}
+    digests = {kind: digest_of(data) for kind, data in manifests.items()} | (digests or {})
+    store = tmp_path / "manifests"
+    store.mkdir()
+    for data in manifests.values():
+        (store / digest_of(data).removeprefix("sha256:")).write_bytes(data + (b"\n" if trailing_newline else b""))
     fake = tmp_path / "bin" / "docker"
     fake.parent.mkdir()
-    (tmp_path / "manifest").write_bytes(manifest + (b"\n" if trailing_newline else b""))
-    fake.write_text('#!/bin/bash\nprintf "%s\\n" "$*" > "$DOCKER_ARGS"\ncat "$MANIFEST_FILE"\n')
+    fake.write_text(
+        "#!/bin/bash\n"
+        'printf "%s\\n" "$*" >> "$DOCKER_ARGS"\n'
+        "ref=$4; digest=${ref##*@sha256:}\n"
+        '[[ -f "$MANIFEST_STORE/$digest" ]] || exit 1\n'
+        'cat "$MANIFEST_STORE/$digest"\n'
+    )
     fake.chmod(0o755)
     work = tmp_path / "work"
     work.mkdir()
     env = {
         "PATH": f"{fake.parent}:{os.environ['PATH']}",
         "DOCKER_ARGS": str(tmp_path / "docker-args"),
-        "MANIFEST_FILE": str(tmp_path / "manifest"),
-        "IMAGE": IMAGE,
-        "DIGEST": digest,
-        "KIND": "base",
+        "MANIFEST_STORE": str(store),
+        "BASE_IMAGE": image_ref("base"),
+        "NOTEBOOKS_IMAGE": image_ref("notebooks"),
+        "BASE_DIGEST": digests["base"],
+        "NOTEBOOKS_DIGEST": digests["notebooks"],
         "CUDA_TAG": "12",
         "ARCH": "amd64",
         "RAPIDS_VERSION_MAJOR_MINOR": VERSION,
@@ -443,86 +516,122 @@ def write_record(tmp_path, *, manifest=MANIFEST, digest=DIGEST, trailing_newline
     return result, work / ".release-candidate-artifacts" / "container"
 
 
-def test_the_record_names_the_pushed_manifest_by_its_exact_bytes_and_the_frozen_identity(tmp_path):
-    result, directory = write_record(tmp_path)
+def test_the_records_name_both_pushed_manifests_by_their_exact_bytes_and_the_frozen_identities(tmp_path):
+    result, directory = write_records(tmp_path)
     assert result.returncode == 0, result.stderr
-    assert (tmp_path / "docker-args").read_text().split() == [
-        "buildx",
-        "imagetools",
-        "inspect",
-        f"ghcr.io/rapidsai/release-candidates/base@{DIGEST}",
-        "--raw",
+    assert (tmp_path / "docker-args").read_text().splitlines() == [
+        f"buildx imagetools inspect ghcr.io/rapidsai/release-candidates/{kind}@{digest_of(data)} --raw"
+        for kind, data in (("base", BASE_MANIFEST), ("notebooks", NOTEBOOKS_MANIFEST))
     ]
-    name = "image-base-26.12-cuda12-amd64.oci-image.json"
-    assert json.loads((directory / name).read_text()) == {
-        "schema_version": 1,
-        "registry": "ghcr.io",
-        "repository": "rapidsai/release-candidates/base",
-        "digest": DIGEST,
-        "media_type": "application/vnd.oci.image.manifest.v1+json",
-        "config_digest": "sha256:" + "c" * 64,
-        "platform": "linux/amd64",
-        "size": len(MANIFEST),
-    }
-    # Exactly the identity the train freeze emits for the per-arch image.
-    assert json.loads((directory / "package-identity.json").read_text()) == {
-        "ecosystem": "container",
-        "name": "docker.io/rapidsai/base",
-        "version": "26.12",
-        "build": "26.12-cuda12-amd64",
-        "platform": "linux/amd64",
-    }
-    assert sorted(path.name for path in directory.iterdir()) == [name, "package-identity.json"]
+    for kind, data, config in (("base", BASE_MANIFEST, "c"), ("notebooks", NOTEBOOKS_MANIFEST, "d")):
+        name = f"image-{kind}-26.12-cuda12-amd64.oci-image.json"
+        assert json.loads((directory / name).read_text()) == {
+            "schema_version": 1,
+            "registry": "ghcr.io",
+            "repository": f"rapidsai/release-candidates/{kind}",
+            "digest": digest_of(data),
+            "media_type": "application/vnd.oci.image.manifest.v1+json",
+            "config_digest": "sha256:" + config * 64,
+            "platform": "linux/amd64",
+            "size": len(data),
+        }
+        # Exactly the identity the train freeze emits for each per-arch image.
+        assert json.loads((directory / f"identity-{kind}.json").read_text()) == {
+            "ecosystem": "container",
+            "name": f"docker.io/rapidsai/{kind}",
+            "version": "26.12",
+            "build": "26.12-cuda12-amd64",
+            "platform": "linux/amd64",
+        }
+    assert sorted(path.name for path in directory.iterdir()) == [
+        "identity-base.json",
+        "identity-notebooks.json",
+        "image-base-26.12-cuda12-amd64.oci-image.json",
+        "image-notebooks-26.12-cuda12-amd64.oci-image.json",
+    ]
 
 
-def test_one_trailing_newline_from_the_inspect_output_is_not_part_of_the_manifest(tmp_path):
-    result, directory = write_record(tmp_path, trailing_newline=True)
+def test_one_trailing_newline_from_the_inspect_output_is_not_part_of_a_manifest(tmp_path):
+    result, directory = write_records(tmp_path, trailing_newline=True)
     assert result.returncode == 0, result.stderr
-    [record] = directory.glob("*.oci-image.json")
-    assert json.loads(record.read_text())["size"] == len(MANIFEST)
+    sizes = {path.name: json.loads(path.read_text())["size"] for path in directory.glob("*.oci-image.json")}
+    assert sizes == {
+        "image-base-26.12-cuda12-amd64.oci-image.json": len(BASE_MANIFEST),
+        "image-notebooks-26.12-cuda12-amd64.oci-image.json": len(NOTEBOOKS_MANIFEST),
+    }
 
 
 @pytest.mark.parametrize(
-    "overrides",
+    "case",
     [
-        {"digest": "sha256:" + "0" * 64},
-        {"digest": "latest"},
-        {"manifest": MANIFEST.replace(b"image.manifest", b"image.index")},
-        {"manifest": b"not json"},
-        {"KIND": "cuvs-bench"},
+        {"digests": {"base": "sha256:" + "0" * 64}},
+        {"digests": {"notebooks": "latest"}},
+        {"manifests": {"base": BASE_MANIFEST.replace(b"image.manifest", b"image.index")}},
+        {"manifests": {"notebooks": b"not json"}},
         {"ARCH": "riscv"},
         {"CUDA_TAG": "x"},
         {"BUILD": "26.12-cuda13-amd64"},
         {"BUILD": "26.12-cuda12-py3.14-amd64"},
-        {"IMAGE": "docker.io/rapidsai/base:26.12"},
-        {"IMAGE": f"ghcr.io/rapidsai/release-candidates/notebooks:{TRAIN}-26.12-cuda12-amd64"},
+        {"BASE_IMAGE": "docker.io/rapidsai/base:26.12"},
+        {"NOTEBOOKS_IMAGE": image_ref("base")},
+        {"BASE_IMAGE": image_ref("notebooks")},
+    ],
+    ids=lambda case: next(iter(case)),
+)
+def test_a_manifest_that_is_not_the_pushed_image_writes_no_record(tmp_path, case):
+    result, directory = write_records(tmp_path, **case)
+    assert result.returncode != 0
+    assert not directory.exists() or not list(directory.iterdir())
+
+
+@pytest.mark.parametrize(
+    "notebooks_layers",
+    [
+        "1",  # lacks the base's first layer
+        "10",  # the base's layers in another order
+        "21",  # another base entirely
+        "01",  # the base itself: notebooks added nothing
+        "",  # no layers
     ],
 )
-def test_a_manifest_that_is_not_the_pushed_image_writes_no_record(tmp_path, overrides):
-    if "manifest" in overrides and "digest" not in overrides:
-        overrides["digest"] = "sha256:" + hashlib.sha256(overrides["manifest"]).hexdigest()
-    keyword = {key: overrides.pop(key) for key in ("manifest", "digest") if key in overrides}
-    result, directory = write_record(tmp_path, **keyword, **overrides)
+def test_notebooks_not_built_on_the_published_base_writes_no_record(tmp_path, notebooks_layers):
+    # The point of building both in one row: the published notebooks image is the published base plus its own layers.
+    result, directory = write_records(tmp_path, manifests={"notebooks": manifest("d", notebooks_layers)})
     assert result.returncode != 0
-    assert not directory.exists() or not list(directory.glob("*.oci-image.json"))
+    assert "is not built on the base" in result.stderr
+    assert not directory.exists() or not list(directory.iterdir())
 
 
-def test_the_image_record_reaches_the_index_job_and_the_catalog():
+@pytest.mark.parametrize("kind", KINDS)
+def test_each_image_record_reaches_the_index_job_under_its_kind(kind):
     record, _ = step("build", "record")
-    upload, definition = step("build", "Upload the image record for the index job")
-    publish, dispatch = step("build", "Publish run-bound private image catalog")
-    build, _ = step("build", "build")
-    assert build < record < upload < publish
+    upload, definition = step("build", f"Upload the {kind} image record for the index job")
+    assert record < upload
+    # The index job downloads docker-image-record-<kind>-cuda<major>-*: one artifact per kind and architecture.
     assert (
         definition["with"]["name"]
-        == "docker-image-record-${{ matrix.KIND }}-cuda${{ matrix.CUDA_TAG }}-${{ matrix.ARCH }}"
+        == f"docker-image-record-{kind}-cuda${{{{ matrix.CUDA_TAG }}}}-${{{{ matrix.ARCH }}}}"
     )
+    assert definition["with"]["path"] == f".release-candidate-artifacts/container/image-{kind}-*.oci-image.json"
     assert definition["with"]["if-no-files-found"] == "error"
+
+
+def test_both_images_are_one_catalog_artifact_so_a_row_is_reused_whole_or_not_at_all():
+    last_upload, _ = step("build", "Upload the notebooks image record for the index job")
+    publish, dispatch = step("build", "Publish run-bound private image catalog")
+    assert last_upload < publish
     config = json.loads(dispatch["with"]["config"])
     assert config["release_catalog_key"] == "container:rapids-docker"
-    assert config["artifacts"] == [{"path": "*.oci-image.json", "package_identity_file": "package-identity.json"}]
+    assert config["artifact_directory"] == ".release-candidate-artifacts/container"
+    assert config["artifacts"] == [
+        {"path": f"image-{kind}-*.oci-image.json", "package_identity_file": f"identity-{kind}.json"} for kind in KINDS
+    ]
+    assert dispatch["with"]["source-artifact-name"] == "docker-images-cuda${{ matrix.CUDA_TAG }}-${{ matrix.ARCH }}"
     assert dispatch["with"]["candidate-matrix-arch"] == "${{ matrix.ARCH }}"
     assert dispatch["with"]["upload-to-s3"] == "true"
+    # A reused row brings back both records, from the one artifact both were catalogued in.
+    _, reuse = step("build", "row-reuse")
+    assert "--fetch-payloads '*.oci-image.json' --into .release-candidate-artifacts/container" in reuse["run"]
 
 
 # ----------------------------------------------------------------------------------------------- the index
@@ -783,24 +892,23 @@ def test_the_index_job_reads_only_this_variants_records_and_publishes_its_own_ca
     assert dispatch["with"]["source-artifact-name"] == ("docker-index-${{ matrix.KIND }}-cuda${{ matrix.CUDA_TAG }}")
 
 
-def test_the_layer_cache_lives_in_private_ghcr_and_is_keyed_by_variant_not_train():
-    _, build = step("build", "build")
+@pytest.mark.parametrize("kind", KINDS)
+def test_the_layer_cache_lives_in_private_ghcr_and_is_shared_by_the_rows_two_builds(kind):
+    _, build = step("build", f"build-{kind}")
     assert build["with"]["cache-to"] == (
         "type=registry,ref=${{ steps.ghcr.outputs.cache }},mode=max,oci-mediatypes=true,image-manifest=true"
     )
     # Only the private cache: docker has no public cache ref the candidate build may trust.
     assert build["with"]["cache-from"].strip() == "type=registry,ref=${{ steps.ghcr.outputs.cache }}"
     assert "docker.io" not in json.dumps(build["with"])
+
+
+def test_the_cache_name_is_per_cuda_and_arch_in_the_candidate_namespace(tmp_path):
     # Layers are keyed by content (the mounted channel and the staged context are part of each layer's key), so one
-    # cache per variant and architecture can be shared across trains.
-    result_name = "buildcache:"
-    assert result_name in step("build", "ghcr")[1]["run"]
-
-
-def test_the_cache_name_is_per_kind_cuda_and_arch_in_the_candidate_namespace(tmp_path):
-    result, out = name_image(tmp_path, KIND="notebooks", CUDA_TAG="13", ARCH="arm64")
+    # cache per CUDA major and architecture, holding both targets' stages, can be shared across trains.
+    result, out = name_image(tmp_path, CUDA_TAG="13", ARCH="arm64")
     assert result.returncode == 0, result.stderr
-    assert out["cache"] == "ghcr.io/rapidsai/release-candidates/buildcache:notebooks-cuda13-arm64"
+    assert out["cache"] == "ghcr.io/rapidsai/release-candidates/buildcache:cuda13-arm64"
 
 
 # ------------------------------------------------------------------------------------- the isolated indexer
@@ -940,26 +1048,33 @@ def frozen_identities(version, cudas=("12", "13")):
     return identities
 
 
-def test_the_matrix_is_base_and_notebooks_only_one_row_per_arch_and_no_cuvs_bench():
+def test_the_matrix_is_one_row_per_cuda_major_and_arch_with_no_kind_and_no_cuvs_bench():
     rows = candidate.container_matrix(NATIVE, VERSION)["include"]
-    assert {row["KIND"] for row in rows} == {"base", "notebooks"}
-    assert len(rows) == 2 * 2 * 2
+    # Each row builds base and then notebooks, so the kind is not a matrix column.
+    assert len(rows) == 2 * 2
+    assert not [row for row in rows if "KIND" in row]
     assert not [
         row for row in rows if "cuvs" in json.dumps(row) or "ARCHES" in row or "BUILD_CUVS_BENCH_CPU_IMAGE" in row
     ]
-    assert all(row["ARCH"] in {"amd64", "arm64"} for row in rows)
+    assert sorted((row["CUDA_TAG"], row["ARCH"]) for row in rows) == [
+        ("12", "amd64"),
+        ("12", "arm64"),
+        ("13", "amd64"),
+        ("13", "arm64"),
+    ]
 
 
 def test_row_names_and_the_index_matrix_match_what_the_train_freezes():
     rows = candidate.container_matrix(NATIVE, VERSION)["include"]
     names = {
         (
-            "docker.io/rapidsai/" + row["KIND"],
+            "docker.io/rapidsai/" + kind,
             VERSION,
             f"{VERSION}-cuda{row['CUDA_TAG']}-{row['ARCH']}",
             f"linux/{row['ARCH']}",
         )
         for row in rows
+        for kind in KINDS
     }
     indexes = {
         ("docker.io/rapidsai/" + row["KIND"], VERSION, f"{VERSION}-cuda{row['CUDA_TAG']}", "linux/amd64+linux/arm64")
@@ -995,8 +1110,26 @@ def test_an_index_row_needs_both_architectures_built_in_the_same_run():
     rows = candidate.container_matrix(NATIVE, VERSION)["include"]
     with pytest.raises(ValueError, match="both architectures"):
         candidate.index_matrix(
-            {"include": [row for row in rows if not (row["KIND"] == "base" and row["ARCH"] == "arm64")]}
+            {"include": [row for row in rows if not (row["CUDA_TAG"] == "12" and row["ARCH"] == "arm64")]}
         )
+
+
+def test_the_index_matrix_is_both_kinds_of_every_cuda_major():
+    rows = candidate.container_matrix(NATIVE, VERSION)["include"]
+    assert candidate.index_matrix({"include": rows})["include"] == [
+        {"KIND": kind, "CUDA_VER": cuda_ver, "CUDA_TAG": cuda}
+        for cuda, cuda_ver in (("12", "12.9.1"), ("13", "13.4.3"))
+        for kind in KINDS
+    ]
+
+
+def test_a_per_kind_matrix_from_an_older_release_file_is_refused_before_any_build():
+    # The release file's rows were one per kind before base and notebooks shared a row; such a file must be
+    # regenerated, not built with half its images missing or built twice.
+    rows = candidate.container_matrix(NATIVE, VERSION)["include"]
+    old = {"include": [{**row, "KIND": kind} for row in rows for kind in KINDS]}
+    with pytest.raises(ValueError, match="KIND"):
+        candidate.index_matrix(old)
 
 
 def test_check_matrix_requires_the_callers_matrix_to_equal_docker_own_matrix_and_hold_the_row():
@@ -1006,7 +1139,7 @@ def test_check_matrix_requires_the_callers_matrix_to_equal_docker_own_matrix_and
     with pytest.raises(ValueError, match="matrix"):
         candidate.check_matrix({"include": rows[:-1]}, expected, rows[0])
     with pytest.raises(ValueError, match="matrix"):
-        candidate.check_matrix({"include": rows + [{**rows[0], "KIND": "cuvs-bench"}]}, expected, rows[0])
+        candidate.check_matrix({"include": rows + [{**rows[0], "KIND": "base"}]}, expected, rows[0])
     with pytest.raises(ValueError, match="row"):
         candidate.check_matrix(expected, expected, {**rows[0], "CUDA_TAG": "11"})
 
@@ -1207,21 +1340,26 @@ def test_a_row_is_keyed_on_the_callers_identity_and_its_own_matrix_row():
     assert prepare["with"]["row-matrix"] == "${{ toJSON(matrix) }}"
 
 
-def test_a_hit_recovers_the_image_record_into_the_directory_the_upload_reads():
+UPLOADS = tuple(f"Upload the {kind} image record for the index job" for kind in KINDS)
+
+
+def test_a_hit_recovers_both_image_records_into_the_directory_the_uploads_read():
     index, reuse = step("build", "row-reuse")
     assert index > step("build", "Prepare frozen candidate build inputs")[0]
     assert reuse["if"] == "${{ env.RELEASE_CANDIDATE_ROW_REUSE_KEY != '' }}"
     assert reuse["run"].strip() == FETCH
-    _, upload = step("build", "Upload the image record for the index job")
-    assert upload["with"]["path"] == ".release-candidate-artifacts/container/image-*.oci-image.json"
-    assert upload["with"]["if-no-files-found"] == "error"
+    for kind, name in zip(KINDS, UPLOADS, strict=True):
+        _, upload = step("build", name)
+        assert upload["with"]["path"] == f".release-candidate-artifacts/container/image-{kind}-*.oci-image.json"
+        # A hit that brought back only one of the pair fails here rather than indexing half a variant.
+        assert upload["with"]["if-no-files-found"] == "error"
 
 
-def test_a_hit_skips_every_step_that_builds_pushes_or_publishes_but_still_uploads_the_record():
+def test_a_hit_skips_every_step_that_builds_pushes_or_publishes_but_still_uploads_the_records():
     steps = job("build")["steps"]
     first = step("build", "row-reuse")[0]
     for later in steps[first + 1 :]:
-        if later.get("name") == "Upload the image record for the index job":
+        if later.get("name") in UPLOADS:
             assert "if" not in later
             continue
         assert SKIP in later.get("if", ""), later.get("name") or later["uses"]
