@@ -29,17 +29,15 @@ For example, by default `wheels-build` has builds for all combinations of CPU ar
 Not all projects need that, so they sometimes invoke the workflow like this:
 
 ```yaml
-wheel-build-nx-cugraph:
-  secrets: inherit
+wheel-build-cuml:
   uses: rapidsai/shared-workflows/.github/workflows/wheels-build.yaml@main
   with:
     build_type: pull-request
-    script: ci/build_wheel_nx-cugraph.sh
-    # This selects "ARCH=amd64 + the latest supported Python, 1 job per major CUDA version".
-    matrix_filter: map(select(.ARCH == "amd64")) | group_by(.CUDA_VER|split(".")|map(tonumber)|.[0]) | map(max_by([(.PY_VER|split(".")|map(tonumber)), (.CUDA_VER|split(".")|map(tonumber))]))
-    package-name: nx-cugraph
+    script: ci/build_wheel_cuml.sh
+    package-name: cuml
     package-type: python
-    pure-wheel: true
+    # Build a wheel for each CUDA x ARCH x minimum supported Python version
+    matrix_filter: group_by({CUDA_VER, ARCH}) | map(min_by(.PY_VER | split(".") | map(tonumber)))
 ```
 
 Something like the bash snippet below can be used to test those filters.
@@ -47,19 +45,23 @@ Something like the bash snippet below can be used to test those filters.
 ```bash
 #!/bin/bash
 
-export MATRIX_FILTER='map(select(.ARCH == "amd64")) | group_by(.CUDA_VER|split(".")|map(tonumber)|.[0]) | map(max_by([(.PY_VER|split(".")|map(tonumber)), (.CUDA_VER|split(".")|map(tonumber))]))'
+export MATRIX_FILTER='group_by({CUDA_VER, ARCH}) | map(min_by(.PY_VER | split(".") | map(tonumber)))'
 
 export MATRIX="
 # amd64
-- { ARCH: 'amd64', PY_VER: '3.12', CUDA_VER: '12.9.1', LINUX_VER: 'rockylinux8' }
-- { ARCH: 'amd64', PY_VER: '3.13', CUDA_VER: '12.9.1', LINUX_VER: 'rockylinux8' }
-- { ARCH: 'amd64', PY_VER: '3.12', CUDA_VER: '13.0.2', LINUX_VER: 'rockylinux8' }
-- { ARCH: 'amd64', PY_VER: '3.13', CUDA_VER: '13.0.2', LINUX_VER: 'rockylinux8' }
+- { ARCH: 'amd64', PY_VER: '3.12', CUDA_VER: '12.9.2', LINUX_VER: 'rockylinux8' }
+- { ARCH: 'amd64', PY_VER: '3.12', CUDA_VER: '13.4.3', LINUX_VER: 'rockylinux8' }
+- { ARCH: 'amd64', PY_VER: '3.13', CUDA_VER: '12.9.2', LINUX_VER: 'rockylinux8' }
+- { ARCH: 'amd64', PY_VER: '3.13', CUDA_VER: '13.4.3', LINUX_VER: 'rockylinux8' }
+- { ARCH: 'amd64', PY_VER: '3.14', CUDA_VER: '12.9.2', LINUX_VER: 'rockylinux8' }
+- { ARCH: 'amd64', PY_VER: '3.14', CUDA_VER: '13.4.3', LINUX_VER: 'rockylinux8' }
 # arm64
-- { ARCH: 'arm64', PY_VER: '3.12', CUDA_VER: '12.9.1', LINUX_VER: 'rockylinux8' }
-- { ARCH: 'arm64', PY_VER: '3.13', CUDA_VER: '12.9.1', LINUX_VER: 'rockylinux8' }
-- { ARCH: 'arm64', PY_VER: '3.12', CUDA_VER: '13.0.2', LINUX_VER: 'rockylinux8' }
-- { ARCH: 'arm64', PY_VER: '3.13', CUDA_VER: '13.0.2', LINUX_VER: 'rockylinux8' }
+- { ARCH: 'arm64', PY_VER: '3.12', CUDA_VER: '12.9.2', LINUX_VER: 'rockylinux8' }
+- { ARCH: 'arm64', PY_VER: '3.12', CUDA_VER: '13.4.3', LINUX_VER: 'rockylinux8' }
+- { ARCH: 'arm64', PY_VER: '3.13', CUDA_VER: '12.9.2', LINUX_VER: 'rockylinux8' }
+- { ARCH: 'arm64', PY_VER: '3.13', CUDA_VER: '13.4.3', LINUX_VER: 'rockylinux8' }
+- { ARCH: 'arm64', PY_VER: '3.14', CUDA_VER: '12.9.2', LINUX_VER: 'rockylinux8' }
+- { ARCH: 'arm64', PY_VER: '3.14', CUDA_VER: '13.4.3', LINUX_VER: 'rockylinux8' }
 "
 
 MATRIX="$(
