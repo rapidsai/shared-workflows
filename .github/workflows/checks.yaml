@@ -111,7 +111,7 @@ jobs:
       - name: Check changed files
         id: changed-files
         if: ${{ inputs.enable_check_version_files_changed && steps.burndown-version-pr.outputs.exempt != 'true' }}
-        uses: rapidsai/shared-actions/changed-files@e52904a56ef82579a68177d64737bcf1baa62960
+        uses: rapidsai/shared-actions/changed-files@e24c32758d3bde84c3748359757af44f899bc8bc
         with:
           files_yaml: |
             version_files:

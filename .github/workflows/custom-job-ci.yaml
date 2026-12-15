@@ -219,7 +219,7 @@ jobs:
         run: | # zizmor: ignore[template-injection]
           echo "RAPIDS_BASE_BRANCH=${{ fromJSON(steps.get-pr-info.outputs.pr-info).base.ref }}" >> "${GITHUB_ENV}"
       - name: Standardize repository information
-        uses: rapidsai/shared-actions/rapids-github-info@e52904a56ef82579a68177d64737bcf1baa62960
+        uses: rapidsai/shared-actions/rapids-github-info@e24c32758d3bde84c3748359757af44f899bc8bc
         with:
           repo: ${{ inputs.repo }}
           branch: ${{ inputs.branch }}
@@ -228,7 +228,7 @@ jobs:
           build_workflow_name: ${{ inputs.build_workflow_name }}
       - name: Setup sccache-dist
         if: ${{ needs.policy.outputs.allow-general-ci == 'true' }}
-        uses: rapidsai/shared-actions/setup-sccache-dist@e52904a56ef82579a68177d64737bcf1baa62960
+        uses: rapidsai/shared-actions/setup-sccache-dist@e24c32758d3bde84c3748359757af44f899bc8bc
         env:
           AWS_REGION: "${{env.AWS_REGION}}"
           AWS_ACCESS_KEY_ID: "${{env.AWS_ACCESS_KEY_ID}}"

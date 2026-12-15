@@ -284,7 +284,7 @@ jobs:
           persist-credentials: false
       - name: Setup caller cache
         if: ${{ steps.release-policy.outputs.caller-cache == 'true' }}
-        uses: rapidsai/shared-actions/setup-caller-cache@e52904a56ef82579a68177d64737bcf1baa62960
+        uses: rapidsai/shared-actions/setup-caller-cache@e24c32758d3bde84c3748359757af44f899bc8bc
         with:
           cache-paths: ${{ inputs.cache-paths }}
           cache-key-prefix: ${{ inputs.cache-key-prefix }}
@@ -336,7 +336,7 @@ jobs:
           repository: ${{ inputs.repo }}
           source-sha: ${{ env.RAPIDS_SHA }}
       - name: Prepare candidate dependencies and build policy
-        uses: rapidsai/shared-actions/release-candidate-dependencies@e52904a56ef82579a68177d64737bcf1baa62960
+        uses: rapidsai/shared-actions/release-candidate-dependencies@e24c32758d3bde84c3748359757af44f899bc8bc
         with:
           package-escrow-bucket: ${{ inputs.package-escrow-bucket }}
           package-escrow-region: ${{ inputs.package-escrow-region }}
@@ -362,7 +362,7 @@ jobs:
       # without the token the build's sccache client cannot authenticate.
       - name: Setup sccache-dist
         if: ${{ (env.RAPIDS_RELEASE_CANDIDATE_SCCACHE == 'true') && steps.row-reuse.outputs.reused != 'true' }}
-        uses: rapidsai/shared-actions/setup-sccache-dist@e52904a56ef82579a68177d64737bcf1baa62960
+        uses: rapidsai/shared-actions/setup-sccache-dist@e24c32758d3bde84c3748359757af44f899bc8bc
         with:
           log-file: "${{ env.RAPIDS_ARTIFACTS_DIR }}/sccache.log"
           request-timeout: ${{ inputs.sccache-dist-request-timeout }}
@@ -472,7 +472,7 @@ jobs:
           echo "name=${BASH_REMATCH[1]}" >> "${GITHUB_OUTPUT}"
       - name: Create Conda release catalog companion
         if: ${{ steps.row-reuse.outputs.reused != 'true' }}
-        uses: rapidsai/shared-actions/release-catalog-dispatch@e52904a56ef82579a68177d64737bcf1baa62960
+        uses: rapidsai/shared-actions/release-catalog-dispatch@e24c32758d3bde84c3748359757af44f899bc8bc
         with:
           producer-repository: ${{ inputs.repo }}
           config: >-
@@ -491,7 +491,7 @@ jobs:
       # a no-op when the escrow is off.
       - name: Report what this job took from the package escrow
         if: ${{ (!cancelled()) && steps.row-reuse.outputs.reused != 'true' }}
-        uses: rapidsai/shared-actions/package-escrow-proxy/report@e52904a56ef82579a68177d64737bcf1baa62960
+        uses: rapidsai/shared-actions/package-escrow-proxy/report@e24c32758d3bde84c3748359757af44f899bc8bc
       # Last, so the row's outputs are uploaded and cataloged first and a failure here loses no work.
       - name: Fail on sccache cache errors in this build
         if: ${{ (env.RAPIDS_RELEASE_CANDIDATE_SCCACHE == 'true') && steps.row-reuse.outputs.reused != 'true' }}
