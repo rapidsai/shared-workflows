@@ -29,10 +29,9 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 TOOLS = {"git", "docker", "bash", "python3", "rattler-index"}
 KINDS = ("base", "notebooks")
+METAPACKAGE = "rapids"
 ARCHES = ("amd64", "arm64")
-INTEGRATION = "integration"
 REVISION = re.compile(r"[0-9a-f]{40}")
-REPOSITORY = re.compile(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+")
 VERSION = re.compile(r"[0-9]{2}\.[0-9]{2}")
 DROPPED_NATIVE_KEYS = {"ARCHES", "BUILD_CUVS_BENCH_CPU_IMAGE"}
 
@@ -118,12 +117,12 @@ def check_matrix(given, expected, row=None, variant=None):
 
 
 def frozen_sources(train):
-    """The sources the image build consumes, each a full commit SHA the train froze."""
-    revision = train.get("source_revisions", {}).get(INTEGRATION, "")
-    repository = train.get("github_repositories", {}).get(INTEGRATION, "")
-    if not REVISION.fullmatch(revision) or not REPOSITORY.fullmatch(repository):
-        raise ValueError(f"missing frozen container source: {INTEGRATION}")
-    sources = {INTEGRATION: {"repository": repository, "revision": revision}}
+    """The build tools the image build consumes, each a full commit SHA the train froze.
+
+    The `rapids` metapackage is not built here: conda:integration builds it once per train, and the image installs it
+    from the private channel like every other train package.
+    """
+    sources = {}
     dfg = train.get("build_tool_revisions", {}).get("dependency-file-generator", "")
     if not REVISION.fullmatch(dfg):
         raise ValueError("missing frozen dependency-file-generator source")
@@ -133,18 +132,6 @@ def frozen_sources(train):
         raise ValueError("missing frozen rapids-metadata source")
     sources["rapids-metadata"] = {"repository": "rapidsai/rapids-metadata", "revision": metadata}
     return sources
-
-
-def checkout_source(source, destination, root):
-    run(["git", "init", "--quiet", str(destination)], cwd=root)
-    run(
-        ["git", "-C", str(destination), "remote", "add", "origin", f"https://github.com/{source['repository']}.git"],
-        cwd=root,
-    )
-    run(["git", "-C", str(destination), "fetch", "--quiet", "--depth", "1", "origin", source["revision"]], cwd=root)
-    run(["git", "-C", str(destination), "checkout", "--quiet", "--detach", "FETCH_HEAD"], cwd=root)
-    if run(["git", "-C", str(destination), "rev-parse", "HEAD"], cwd=root) != source["revision"]:
-        raise ValueError("container source checkout is not the frozen commit")
 
 
 def replace_once(source, before, after):
@@ -264,56 +251,9 @@ def validated_sources(train, source_inputs):
     """Require the producer's consumed sources in the common build-input receipt."""
     sources = frozen_sources(train)
     for name, source in sources.items():
-        family = "sources" if name == INTEGRATION else "build_tools"
-        if source_inputs.get(family, {}).get(name) != source:
+        if source_inputs.get("build_tools", {}).get(name) != source:
             raise ValueError(f"container source is absent from the validated build input receipt: {name}")
     return sources
-
-
-def aggregate_dockerfile(miniforge, version, cuda, datetime_string, arch, external_channels=()):
-    """Build integration's rapids metapackage from the train's channel, as integration's ci/build_python.sh does.
-
-    integration has had no conda/recipes/versions.yaml since #884, so no variant file is named.
-    """
-    if not re.fullmatch(r"[0-9A-Za-z.-]+", miniforge) or not re.fullmatch(r"[0-9A-Za-z.]+", version):
-        raise ValueError("invalid frozen aggregate build version")
-    if not re.fullmatch(r"[0-9]+(\.[0-9]+)*", cuda):
-        raise ValueError("invalid aggregate CUDA version")
-    if not re.fullmatch(r"[0-9]{12}", datetime_string):
-        raise ValueError("aggregate build datetime must match the declared build input")
-    host_platforms = {"amd64": "linux-64", "arm64": "linux-aarch64"}
-    if arch not in host_platforms:
-        raise ValueError(f"unsupported aggregate architecture {arch!r}")
-    for channel in external_channels:
-        if channel not in EXTERNAL_CONDA_CHANNELS:
-            raise ValueError(f"unreviewed external component Conda channel {channel!r}")
-    external = "".join(f"--channel {channel} " for channel in external_channels)
-    return (
-        f"FROM condaforge/miniforge3:{miniforge} AS aggregate\n"
-        "COPY integration /source\nCOPY channel /channel\nWORKDIR /source\n"
-        f"ENV RAPIDS_PACKAGE_VERSION={version} RAPIDS_CUDA_VERSION={cuda} RAPIDS_DATETIME_STRING={datetime_string}\n"
-        "RUN conda install -y --override-channels -c conda-forge rattler-build=0.76.1 && "
-        "rattler-build build --experimental --recipe conda/recipes/rapids "
-        f"--channel /channel --channel conda-forge {external}--host-platform {host_platforms[arch]} "
-        "--test skip --output-dir /out\n"
-        "FROM scratch\nCOPY --from=aggregate /out/noarch /noarch\n"
-    )
-
-
-def stage_aggregate_channel(channel, destination):
-    """Copy only the channel's repodata into the aggregate build's context.
-
-    The metapackage's host dependencies come from conda-forge and its run dependencies are never installed, so the
-    build reads the channel's index but no archive. Sending every train archive took 216 s for 14 GB per image row
-    (run 49369699589). A host dependency that did need a private archive would fail on the missing file.
-    """
-    channel, destination = Path(channel), Path(destination)
-    indexes = sorted(channel.glob("*/repodata.json"))
-    if not indexes:
-        raise ValueError("private candidate Conda channel has no repodata.json to stage")
-    for index in indexes:
-        (destination / index.parent.name).mkdir(parents=True)
-        shutil.copy2(index, destination / index.parent.name / index.name)
 
 
 def row_package_filter(arch, cuda, python):
@@ -331,13 +271,14 @@ def row_package_filter(arch, cuda, python):
 def prune_candidate_channel(channel, destination, platform, cuda_major, python_tag):
     """Copy the archives one image row can install from the indexed channel, and return (kept, dropped) counts.
 
-    Only the row's platform and noarch are kept. Within them an archive is dropped only when its build string names
+    Only the row's platform and noarch are kept, and they must hold the train's `rapids` metapackage. Within them an archive is dropped only when its build string names
     a different CUDA major (`cuda12`) or Python minor (`py312`) as a whole `_`-separated token; a build that names
     neither is kept. Dropping every build of a train-owned name is not silent: conda cannot then take that name from
     the channel, and verify-candidate-environment rejects a public substitute. The caller re-indexes `destination`.
     """
     channel, destination = Path(channel), Path(destination)
     kept = dropped = 0
+    names = set()
     for subdir in (platform, "noarch"):
         index = channel / subdir / "repodata.json"
         if not index.exists():
@@ -354,14 +295,16 @@ def prune_candidate_channel(channel, destination, platform, cuda_major, python_t
                 dropped += 1
                 continue
             shutil.copy2(channel / subdir / filename, destination / subdir / filename)
+            names.add(record.get("name"))
             kept += 1
+    if METAPACKAGE not in names:
+        # conda:integration builds it; without it the image would install no train `rapids` at all.
+        raise ValueError(f"the candidate channel has no {METAPACKAGE} metapackage for {platform} cuda{cuda_major}")
     return kept, dropped
 
 
-def prepare_context(root, train, source_inputs, channel, gha_tools, arch, cuda, datetime_string, python):
-    """Build the `rapids` metapackage from the frozen integration source and stage the context both images build from."""
-    import yaml  # only the build row needs it; the plan and index jobs run on a bare Python
-
+def prepare_context(root, train, source_inputs, channel, gha_tools, arch, python, cuda):
+    """Stage the context both images build from: the row's part of the train's channel, tools and receipts."""
     if arch not in ARCHES:
         raise ValueError("unsupported container architecture")
     sources = validated_sources(train, source_inputs)
@@ -371,41 +314,12 @@ def prepare_context(root, train, source_inputs, channel, gha_tools, arch, cuda, 
     context = root / "context"
     work = root / ".candidate-state"
     work.mkdir(exist_ok=True)
-    aggregate = work / "aggregate"
-    aggregate.mkdir()
-    checkout_source(sources[INTEGRATION], aggregate / "integration", root)
-    stage_aggregate_channel(channel, aggregate / "channel")
-    version = train["version_contract"]["package_versions"]["conda"]
-    miniforge = str(yaml.safe_load((root / "versions.yaml").read_text())["MINIFORGE_VER"])
     external_packages = external_conda_packages(train)
     external_channels = external_conda_channels(train)
-    (aggregate / "Dockerfile").write_text(
-        aggregate_dockerfile(miniforge, version, cuda, datetime_string, arch, external_channels)
-    )
-    run(
-        [
-            "docker",
-            "buildx",
-            "build",
-            "--platform",
-            f"linux/{arch}",
-            "--output",
-            f"type=local,dest={aggregate / 'output'}",
-            str(aggregate),
-        ],
-        cwd=root,
-        stream=True,
-    )
-    outputs = list((aggregate / "output/noarch").glob("rapids-*.conda"))
-    if len(outputs) != 1:
-        raise ValueError("frozen integration recipe did not produce exactly one RAPIDS aggregate")
-    shutil.copy2(outputs[0], channel / "noarch" / outputs[0].name)
     # rattler-index is installed by the caller; public RAPIDS channels serve only the train's external components.
     run(["rattler-index", "fs", "--max-parallel", "1", str(channel)], cwd=root)
     platform, cuda_major, python_tag = row_package_filter(arch, cuda, python)
     kept, dropped = prune_candidate_channel(channel, context / "candidate-channel", platform, cuda_major, python_tag)
-    if not list((context / "candidate-channel" / "noarch").glob("rapids-*.conda")):
-        raise ValueError("the pruned candidate channel lost the RAPIDS aggregate")
     print(f"candidate channel for {platform} cuda{cuda_major} {python_tag}: kept {kept} archives, dropped {dropped}")
     run(["rattler-index", "fs", "--max-parallel", "1", str(context / "candidate-channel")], cwd=root)
     for member in (context / "candidate-channel").rglob("*"):
@@ -490,9 +404,8 @@ def main(argv=None):
             os.environ["RAPIDS_CANDIDATE_CONDA_CHANNEL"],
             args.train_file.parent / "gha-tools",
             args.arch,
-            args.cuda_version,
-            os.environ["RAPIDS_DATETIME_STRING"],
             args.python_version,
+            args.cuda_version,
         )
 
 

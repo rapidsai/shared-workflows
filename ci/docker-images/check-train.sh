@@ -1,7 +1,7 @@
 #!/bin/bash
 # Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # Read the frozen train from the private store, prove its digest, and require that it builds rapidsai/docker's images
-# from exactly this docker commit and names the sources the candidate image build consumes. Writes the train to
+# from exactly this docker commit and builds the `rapids` metapackage those images install. Writes the train to
 # TRAIN_FILE. Any missing or unpinned input is an error; nothing falls back.
 set -euo pipefail
 
@@ -28,8 +28,11 @@ if ! jq -e --arg sha "${SOURCE_SHA}" '
   echo 'The train does not build container:rapids-docker from this docker commit' >&2
   exit 1
 fi
-if ! jq -e '.source_revisions.integration | type == "string" and test("^[0-9a-f]{40}$")' "${partial}" > /dev/null; then
-  echo 'The train does not freeze the integration source the image build needs' >&2
+if ! jq -e '
+  any(.release_units[]; .id == "conda:integration" and (.packages | index("rapids")) != null)
+  and any(.release_units[]; .id == "container:rapids-docker" and (.dependencies | index("conda:integration")) != null)
+' "${partial}" > /dev/null; then
+  echo 'The train does not build the rapids metapackage (conda:integration) the images install' >&2
   exit 1
 fi
 version=$(jq -r '.version_contract.package_versions.container' "${partial}")

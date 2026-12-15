@@ -222,7 +222,10 @@ def test_unfrozen_or_unpinned_caller_inputs_are_refused(tmp_path, job_name, over
 def make_train(**changes):
     train = {
         "source_revisions": {"docker": SOURCE, "integration": "c" * 40},
-        "release_units": [{"id": "container:rapids-docker", "source_revision": SOURCE}],
+        "release_units": [
+            {"id": "container:rapids-docker", "source_revision": SOURCE, "dependencies": ["conda:integration"]},
+            {"id": "conda:integration", "packages": ["rapids"]},
+        ],
         "version_contract": {"package_versions": {"container": VERSION, "conda": "26.12.00"}},
         "build_implementation_revisions": {"gha-tools": "d" * 40},
         "rapids_metadata_revision": "e" * 40,
@@ -277,12 +280,43 @@ def test_a_train_that_names_this_docker_commit_and_version_is_accepted_and_read_
     [
         ("another docker commit", {"source_revisions": {"docker": "f" * 40, "integration": "c" * 40}}, {}),
         ("no docker source", {"source_revisions": {"integration": "c" * 40}}, {}),
-        ("no integration source", {"source_revisions": {"docker": SOURCE}}, {}),
-        ("unpinned integration source", {"source_revisions": {"docker": SOURCE, "integration": "main"}}, {}),
-        ("no rapids-docker unit", {"release_units": [{"id": "container:ci-images", "source_revision": SOURCE}]}, {}),
+        (
+            "no rapids metapackage unit",
+            {"release_units": [{"id": "container:rapids-docker", "source_revision": SOURCE, "dependencies": []}]},
+            {},
+        ),
+        (
+            "images do not depend on the metapackage",
+            {
+                "release_units": [
+                    {"id": "container:rapids-docker", "source_revision": SOURCE, "dependencies": []},
+                    {"id": "conda:integration", "packages": ["rapids"]},
+                ]
+            },
+            {},
+        ),
+        (
+            "no rapids-docker unit",
+            {
+                "release_units": [
+                    {"id": "container:ci-images", "source_revision": SOURCE},
+                    {"id": "conda:integration", "packages": ["rapids"]},
+                ]
+            },
+            {},
+        ),
         (
             "unit from another commit",
-            {"release_units": [{"id": "container:rapids-docker", "source_revision": "f" * 40}]},
+            {
+                "release_units": [
+                    {
+                        "id": "container:rapids-docker",
+                        "source_revision": "f" * 40,
+                        "dependencies": ["conda:integration"],
+                    },
+                    {"id": "conda:integration", "packages": ["rapids"]},
+                ]
+            },
             {},
         ),
         (
@@ -1155,9 +1189,9 @@ def make_sources(**changes):
     return train
 
 
-def test_frozen_sources_are_integration_dependency_file_generator_and_rapids_metadata_by_full_sha():
+def test_frozen_sources_are_dependency_file_generator_and_rapids_metadata_by_full_sha():
+    # The `rapids` metapackage comes from conda:integration, so the image build reads no integration source.
     assert candidate.frozen_sources(make_sources()) == {
-        "integration": {"repository": "rapidsai/integration", "revision": "1" * 40},
         "dependency-file-generator": {"repository": "rapidsai/dependency-file-generator", "revision": "2" * 40},
         "rapids-metadata": {"repository": "rapidsai/rapids-metadata", "revision": "3" * 40},
     }
@@ -1166,11 +1200,6 @@ def test_frozen_sources_are_integration_dependency_file_generator_and_rapids_met
 @pytest.mark.parametrize(
     "changes",
     [
-        {"source_revisions": {"docker": SOURCE}},
-        {"source_revisions": {"integration": "main", "docker": SOURCE}},
-        {"source_revisions": {"integration": "1" * 39, "docker": SOURCE}},
-        {"github_repositories": {"docker": "rapidsai/docker"}},
-        {"github_repositories": {"integration": "not a repository", "docker": "rapidsai/docker"}},
         {"build_tool_revisions": {}},
         {"build_tool_revisions": {"dependency-file-generator": "v1.22"}},
         {"rapids_metadata_revision": ""},
@@ -1372,56 +1401,6 @@ def test_the_checks_before_the_hit_still_run_for_a_reused_row():
     assert step("build", "row")[0] < step("build", "row-reuse")[0]
 
 
-def test_the_aggregate_builds_integrations_recipe_without_a_variant_file_integration_no_longer_has():
-    # integration #884 (2026-11-19) removed conda/recipes/versions.yaml; its own ci/build_python.sh passes no
-    # --variant-config. Naming the file failed every row of 26.12 candidate build 48677067200.
-    text = candidate.aggregate_dockerfile("25.3.1-0", "26.12.00", "13.4.3", "202612110100", "arm64")
-    assert "--variant-config" not in text
-    assert "versions.yaml" not in text
-    assert "rattler-build build --experimental --recipe conda/recipes/rapids --channel /channel" in text
-    assert "--host-platform linux-aarch64" in text
-    assert "RAPIDS_CUDA_VERSION=13.4.3" in text
-    assert text.startswith("FROM condaforge/miniforge3:25.3.1-0 AS aggregate\n")
-
-
-@pytest.mark.parametrize(
-    "overrides",
-    [{"miniforge": "25.3;rm"}, {"version": "26.12 00"}, {"datetime": "2026"}, {"arch": "riscv64"}],
-)
-def test_an_invalid_aggregate_input_is_refused(overrides):
-    values = {"miniforge": "25.3.1-0", "version": "26.12.00", "cuda": "13.4.3", "datetime": "202612110100"}
-    values["arch"] = "amd64"
-    values.update(overrides)
-    with pytest.raises(ValueError):
-        candidate.aggregate_dockerfile(
-            values["miniforge"], values["version"], values["cuda"], values["datetime"], values["arch"]
-        )
-
-
-def test_the_aggregate_build_context_gets_the_channel_index_and_no_archive(tmp_path):
-    channel = tmp_path / "channel"
-    for subdir in ("noarch", "linux-64"):
-        (channel / subdir).mkdir(parents=True)
-        (channel / subdir / "repodata.json").write_text("{}")
-        (channel / subdir / "pkg-1-0.conda").write_bytes(b"archive")
-    staged = tmp_path / "aggregate-channel"
-    candidate.stage_aggregate_channel(channel, staged)
-    assert sorted(str(p.relative_to(staged)) for p in staged.rglob("*") if p.is_file()) == [
-        "linux-64/repodata.json",
-        "noarch/repodata.json",
-    ]
-
-
-def test_an_aggregate_channel_without_an_index_is_refused_and_stages_nothing(tmp_path):
-    channel = tmp_path / "channel"
-    (channel / "noarch").mkdir(parents=True)
-    (channel / "noarch" / "pkg-1-0.conda").write_bytes(b"archive")
-    staged = tmp_path / "aggregate-channel"
-    with pytest.raises(ValueError, match="no repodata.json"):
-        candidate.stage_aggregate_channel(channel, staged)
-    assert not staged.exists()
-
-
 def _row_channel(tmp_path):
     builds = {
         "linux-64": {
@@ -1475,3 +1454,32 @@ def test_an_arm_row_never_receives_x86_archives(tmp_path):
 def test_an_invalid_row_filter_is_refused(arguments):
     with pytest.raises(ValueError):
         candidate.row_package_filter(*arguments)
+
+
+def test_a_row_channel_without_the_rapids_metapackage_is_refused(tmp_path):
+    # conda:integration builds it; an image without it would install no train `rapids` at all.
+    channel = _row_channel(tmp_path)
+    for name in (channel / "noarch").glob("rapids-*.conda"):
+        name.unlink()
+    document = json.loads((channel / "noarch" / "repodata.json").read_text())
+    document["packages.conda"] = {k: v for k, v in document["packages.conda"].items() if v["name"] != "rapids"}
+    (channel / "noarch" / "repodata.json").write_text(json.dumps(document))
+    platform, cuda_major, python_tag = candidate.row_package_filter("amd64", "13.4.3", "3.13")
+    with pytest.raises(ValueError, match="no rapids metapackage"):
+        candidate.prune_candidate_channel(channel, tmp_path / "staged", platform, cuda_major, python_tag)
+
+
+def test_a_package_merely_named_like_rapids_does_not_count_as_the_metapackage(tmp_path):
+    channel = _row_channel(tmp_path)
+    document = json.loads((channel / "noarch" / "repodata.json").read_text())
+    document["packages.conda"] = {
+        "rapids-dask-dependency-1-py_0.conda" if v["name"] == "rapids" else k: (
+            {**v, "name": "rapids-dask-dependency"} if v["name"] == "rapids" else v
+        )
+        for k, v in document["packages.conda"].items()
+    }
+    (channel / "noarch" / "repodata.json").write_text(json.dumps(document))
+    (channel / "noarch" / "rapids-dask-dependency-1-py_0.conda").write_bytes(b"archive")
+    platform, cuda_major, python_tag = candidate.row_package_filter("amd64", "13.4.3", "3.13")
+    with pytest.raises(ValueError, match="no rapids metapackage"):
+        candidate.prune_candidate_channel(channel, tmp_path / "staged", platform, cuda_major, python_tag)

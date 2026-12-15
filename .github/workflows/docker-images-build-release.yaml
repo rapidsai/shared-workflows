@@ -7,8 +7,8 @@
 # It runs only as a release-build candidate in release-tracking: credentials use the release-build role and the train
 # comes from the caller. The Dockerfiles and context/ stay in rapidsai/docker, checked out at the commit the train
 # froze; the candidate hooks in ci/docker-images/candidate_containers.py are applied at build time, so docker needs
-# no change. The images are built FROM the private candidate conda channel, and the `rapids` metapackage is built
-# from the frozen `integration` source (rapids-work plans/rapids-docker-in-train.md).
+# no change. The images are built FROM the private candidate conda channel, which holds the `rapids` metapackage that
+# the train's conda:integration unit built (rapids-work plans/rapids-docker-in-train.md).
 #
 # `build`: one row per (CUDA major, architecture), on a native runner. Each row stages the train's channel once, builds
 # base, then builds notebooks in the same builder, so notebooks reuses that base stage instead of building it again. It
@@ -23,7 +23,7 @@
 #
 # Per-row reuse (rapids-work plans/per-row-reuse.md): dependency setup keys each row on the release file's identity,
 # the row's own matrix entry, the producer commit, the build, the tooling,
-# the conda packages it installs and the frozen integration source. On a hit the row copies the earlier run's image
+# the conda packages it installs (the train's `rapids` metapackage among them). On a hit the row copies the earlier run's image
 # records (checked against its artifact index), skips every build, push and catalog step, and still uploads them,
 # so the `index` job reads the same record either way and checks the earlier image in GHCR by digest. The reuse plan job
 # that decides rows before they start is not wired for docker: its rows reuse in-row only. Needs shared-actions at
@@ -269,15 +269,13 @@ jobs:
         if: ${{ steps.row-reuse.outputs.reused != 'true' }}
         id: context
         env:
-          RAPIDS_DATETIME_STRING: ${{ inputs.build-datetime }}
           ARCH: ${{ matrix.ARCH }}
           CUDA_VER: ${{ matrix.CUDA_VER }}
           PYTHON_VER: ${{ matrix.PYTHON_VER }}
         run: |
           set -euo pipefail
-          # Builds the `rapids` metapackage from the frozen integration source into the private channel, then stages
-          # the channel, the frozen gha-tools, package receipts and the hooked Dockerfile under .candidate-state/,
-          # once for both images.
+          # Stages this row's part of the train's channel (which must hold the train's `rapids` metapackage), the
+          # frozen gha-tools, package receipts and the hooked Dockerfile under .candidate-state/, once for both images.
           python3 shared-workflows/ci/docker-images/candidate_containers.py prepare --docker-root . \
             --train-file "${RAPIDS_RELEASE_CANDIDATE_TRAIN_FILE}" --arch "${ARCH}" --cuda-version "${CUDA_VER}" \
             --python-version "${PYTHON_VER}"

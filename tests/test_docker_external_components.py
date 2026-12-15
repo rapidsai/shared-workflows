@@ -56,14 +56,6 @@ def test_condarc_adds_external_channels_after_conda_forge():
     assert candidate.candidate_condarc(("rapidsai",)).endswith("  - conda-forge\n  - rapidsai\n")
 
 
-def test_aggregate_build_reads_external_channels_after_conda_forge():
-    text = candidate.aggregate_dockerfile("25.3.1-0", "26.12.00", "13.4.3", "202612110100", "amd64", ("rapidsai",))
-
-    assert "--channel /channel --channel conda-forge --channel rapidsai " in text
-    with pytest.raises(ValueError, match="external component"):
-        candidate.aggregate_dockerfile("25.3.1-0", "26.12.00", "13.4.3", "202612110100", "amd64", ("rapidsai;rm",))
-
-
 def test_receipts_record_external_packages_only_when_the_train_has_them(tmp_path):
     (tmp_path / "noarch").mkdir()
     (tmp_path / "noarch/repodata.json").write_text('{"packages": {}, "packages.conda": {}}')
