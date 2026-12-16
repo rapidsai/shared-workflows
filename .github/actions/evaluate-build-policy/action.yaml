@@ -1,0 +1,26 @@
+# Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+name: Evaluate build policy
+description: Evaluate the publication guard without credentials or source checkout.
+inputs:
+  inputs-json:
+    description: The caller's workflow inputs as JSON.
+    required: true
+outputs:
+  allow-publication:
+    description: Public publication is allowed by the candidate and ref guards.
+    value: ${{ steps.evaluate.outputs.allow-publication }}
+runs:
+  using: composite
+  steps:
+    - name: Evaluate routing and boundary policy
+      id: evaluate
+      shell: bash
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+        BUILD_INPUTS_JSON: ${{ inputs.inputs-json }}
+        DISPATCH_BUILD_TYPE: ${{ github.event.inputs.build_type }}
+        REF_TYPE: ${{ github.ref_type }}
+        REF_NAME: ${{ github.ref_name }}
+        REF: ${{ github.ref }}
+        HEAD_REF: ${{ github.head_ref }}
+      run: bash "${ACTION_PATH}/evaluate.sh"

@@ -9,6 +9,7 @@ self-hosted-runner:
 config-variables:
   - AWS_REGION
   - AWS_ROLE_ARN
+  - PUBLICATION_AWS_ROLE_ARN
   - MAVEN_DEPLOY_USERNAME
 
 paths:
@@ -36,3 +37,6 @@ paths:
       # source). actionlint's type schema appears to be out of date.
       - 'property "workflow_repository" is not defined in object type'
       - 'property "workflow_sha" is not defined in object type'
+  .github/workflows/evaluate-build-policy.yaml:
+    ignore:
+      - 'specifying action "\$/.github/actions/evaluate-build-policy" in invalid format because ref is missing. available formats are "{owner}/{repo}@{ref}" or "{owner}/{repo}/{path}@{ref}"'

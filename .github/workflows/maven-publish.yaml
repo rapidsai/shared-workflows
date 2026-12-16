@@ -37,6 +37,16 @@ on:
         required: false
         type: string
         default: ''
+      build_type:
+        description: Build type; release candidates must not publish Maven artifacts.
+        required: false
+        type: string
+        default: ''
+      branch:
+        description: Git branch the workflow run targets.
+        required: false
+        type: string
+        default: ''
       source-git-sha:
         description: |
           Build source SHA, also included in the retained bundle name.
@@ -64,8 +74,16 @@ permissions:
   contents: read
 
 jobs:
+  policy:
+    uses: $/.github/workflows/evaluate-build-policy.yaml
+    permissions: {}
+    with:
+      inputs-json: ${{ toJSON(inputs) }}
   maven-publish:
     name: maven publish
+    needs: policy
+    if: ${{ needs.policy.outputs.allow-publication == 'true' }}
+    environment: public-publication
     runs-on: linux-amd64-cpu4
     concurrency:
       group: maven-central-${{ github.repository }}-${{ inputs.artifact-name }}

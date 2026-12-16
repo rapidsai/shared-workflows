@@ -25,7 +25,7 @@ repos:
     rev: v0.11.0.1-1
     hooks:
       - id: shellcheck
-        files: ^ci/maven-publish/.*\.sh$
+        files: ^(\.github/actions/(evaluate-build-policy/evaluate)\.sh|ci/maven-publish/.*\.sh)$
   - repo: https://github.com/rapidsai/pre-commit-hooks
     rev: v1.7.0
     hooks:
@@ -50,5 +50,11 @@ repos:
         entry: python -B -m pytest -q tests/test_compute_matrix_python_versions.py
         language: python
         additional_dependencies: [pytest==8.4.2, pyyaml==6.0.3]
+        pass_filenames: false
+        always_run: true
+      - id: maven-publish-integration
+        name: Maven publish baseline integration
+        entry: bash ci/maven-publish/test_maven_central_publish_integration.sh
+        language: system
         pass_filenames: false
         always_run: true

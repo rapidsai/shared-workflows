@@ -1,0 +1,22 @@
+# Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+on:
+  workflow_call:
+    inputs:
+      inputs-json:
+        required: true
+        type: string
+    outputs:
+      allow-publication:
+        value: ${{ jobs.policy.outputs.allow-publication }}
+permissions: {}
+jobs:
+  policy:
+    runs-on: ubuntu-latest
+    outputs:
+      allow-publication: ${{ steps.policy.outputs.allow-publication }}
+    steps:
+      - name: Evaluate policy from this workflow's reviewed revision
+        id: policy
+        uses: $/.github/actions/evaluate-build-policy
+        with:
+          inputs-json: ${{ inputs.inputs-json }}
