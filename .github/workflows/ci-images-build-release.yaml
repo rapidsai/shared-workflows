@@ -1,0 +1,394 @@
+# Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# The release-build entrypoint for rapidsai/ci-imgs' CI images. Ported from the release 26.12 job that
+# release-tracking carried inline (releases/26.12/handwritten/ci-imgs.yml), so that a release workflow calls it
+# like the other release-build entrypoints and the run page groups its matrix rows under one job.
+#
+# It runs only as a release-build candidate in release-tracking: credentials use the release-build role, the
+# producer is named explicitly to shared-actions, and the train comes from the caller's load-train job.
+# Each row pushes its image to private GHCR (ghcr.io/rapidsai/release-candidates/<ci-conda|ci-wheel>) and uploads a
+# small image record naming that manifest by digest instead of an OCI archive; collection reads the manifest back
+# from GHCR. Release builds will run in these images by digest. The BuildKit layer cache is in the same private namespace and only
+# release runs write it; the public main cache stays a second source until it is warm. See rapids-work
+# plans/ghcr-candidate-images.md.
+#
+# Each row has a reuse key (rapids-work plans/per-row-reuse.md, 4a): its ci-imgs commit, matrix row, the tooling and
+# the base images by the digests the train records. The release file's reuse plan decides image rows first and passes
+# only the rows that build as candidate-matrix; a row an earlier complete run supplies is still bound in-row and skips
+# every build step. Rows build FROM exactly the train's base digests (CANDIDATE_BASE_IMAGES).
+on:
+  workflow_call:
+    inputs:
+      candidate-matrix:
+        description: >-
+          The image rows to build ({"include": [...]}): the release file's reuse plan output, which leaves out the
+          images it reused, or candidate-full-matrix itself.
+        required: true
+        type: string
+      candidate-full-matrix:
+        description: >-
+          The whole image matrix ({"include": [...]}), as RAPIDS_VERSION_MAJOR_MINOR=<version>
+          ci/compute-candidate-matrix.sh printed it, written into the per-release workflow by its generator.
+          Every row re-runs that script at sha and fails if the matrix changed or does not hold the row.
+        required: true
+        type: string
+      candidate-row-identity:
+        description: >-
+          The image job's identity, as JSON, written by the release file's generator. Dependency setup keys each
+          row on it, its matrix row and the base image digests the train records, and the release file's reuse
+          plan computes the same key before the job starts (rapids-work plans/per-row-reuse.md, 4a).
+        required: true
+        type: string
+      sha:
+        description: "Full ci-imgs commit SHA the train builds."
+        required: true
+        type: string
+      package-escrow-bucket:
+        description: "Package escrow S3 bucket. Set with package-escrow-region and package-escrow-snapshot (all three or none) to resolve conda and PyPI packages from the escrow instead of the public indexes."
+        required: false
+        type: string
+        default: ""
+      package-escrow-region:
+        description: "AWS region of the package escrow bucket; see package-escrow-bucket."
+        required: false
+        type: string
+        default: ""
+      package-escrow-snapshot:
+        description: "Package escrow snapshot id recorded in the release train; see package-escrow-bucket."
+        required: false
+        type: string
+        default: ""
+      package-escrow-channels:
+        description: "Space-separated conda channels redirected to the escrow when it is enabled."
+        required: false
+        type: string
+        default: conda-forge
+      candidate-train-sha256:
+        description: "Canonical SHA-256 of the release train."
+        required: true
+        type: string
+      rapids-version:
+        description: "RAPIDS version (YY.MM) the images are built for; must match the train and ci-imgs' VERSION."
+        required: true
+        type: string
+
+permissions: {}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    name: ${{ matrix.IMAGE_REPO }}, ${{ matrix.CUDA_VER }}, ${{ matrix.LINUX_VER }}, py${{ matrix.PYTHON_VER }}, ${{ matrix.ARCH }}
+    strategy:
+      fail-fast: false
+      max-parallel: 50
+      matrix: ${{ fromJSON(inputs.candidate-matrix) }}
+    runs-on: linux-${{ matrix.ARCH }}-cpu4
+    timeout-minutes: 240
+    permissions:
+      contents: read
+      id-token: write
+      packages: write
+    env:
+      RAPIDS_SHA: ${{ inputs.sha }}
+      BUILD_TYPE: release-candidate
+      IMAGE_REPO: ${{ matrix.IMAGE_REPO }}
+      DOCKER_TARGET: ${{ matrix.DOCKER_TARGET }}
+      ARCH: ${{ matrix.ARCH }}
+      CUDA_VER: ${{ matrix.CUDA_VER }}
+      LINUX_VER: ${{ matrix.LINUX_VER }}
+      PYTHON_VER: ${{ matrix.PYTHON_VER }}
+      RAPIDS_VERSION_MAJOR_MINOR: ${{ inputs.rapids-version }}
+    steps:
+      - name: Check the caller's inputs
+        env:
+          SOURCE_SHA: ${{ inputs.sha }}
+          TRAIN_SHA256: ${{ inputs.candidate-train-sha256 }}
+          CALLER: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          [[ "${SOURCE_SHA}" =~ ^[0-9a-f]{40}$ ]] || { echo 'sha must be a full commit SHA' >&2; exit 1; }
+          [[ "${TRAIN_SHA256}" =~ ^[0-9a-f]{64}$ ]] || { echo 'candidate-train-sha256 must be a SHA-256' >&2; exit 1; }
+          [[ "${RAPIDS_VERSION_MAJOR_MINOR}" =~ ^[0-9]{2}\.[0-9]{2}$ ]] || { echo 'rapids-version must be YY.MM' >&2; exit 1; }
+          [[ "${CALLER}" == rapidsai/release-tracking ]] || { echo 'only release-tracking runs release builds' >&2; exit 1; }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: rapidsai/ci-imgs
+          ref: ${{ inputs.sha }}
+          persist-credentials: false
+      - name: Verify runner BuildKit configuration is readable
+        run: ci/check-candidate-buildkit-config.sh
+      - name: Isolate Docker registry configuration
+        run: |
+          candidate_docker_config=$(mktemp -d "${RUNNER_TEMP}/candidate-docker-config.XXXXXX")
+          echo "DOCKER_CONFIG=${candidate_docker_config}" >> "${GITHUB_ENV}"
+      - uses: aws-actions/configure-aws-credentials@517a711dbcd0e402f90c77e7e2f81e849156e31d # v6.2.2
+        with:
+          aws-region: us-east-2
+          role-duration-seconds: 3600
+          role-to-assume: arn:aws:iam::279114543810:role/gha-oidc-rc-release-build
+      - name: Check this row against the frozen train and ci-imgs' own matrix
+        id: row
+        env:
+          TRAIN_SHA256: ${{ inputs.candidate-train-sha256 }}
+          SOURCE_SHA: ${{ inputs.sha }}
+          ROW: ${{ toJSON(matrix) }}
+          FULL_MATRIX: ${{ inputs.candidate-full-matrix }}
+          IMAGE_NAME: ${{ matrix.IMAGE_NAME }}
+        run: |
+          set -euo pipefail
+          if [[ "$(git rev-parse HEAD)" != "${SOURCE_SHA}" ]]; then
+            echo 'ci-imgs checkout does not match the train source commit' >&2
+            exit 1
+          fi
+          train="${RUNNER_TEMP}/candidate-train.json"
+          aws s3 cp "s3://rapids-release-candidates/train-state/${TRAIN_SHA256}/release-train.json" "${train}"
+          actual_digest=$(jq -cSj 'del(.train_sha256)' "${train}" | sha256sum | awk '{print $1}')
+          if [[ "${actual_digest}" != "${TRAIN_SHA256}" ]]; then
+            echo 'Stored train digest does not match candidate-train-sha256' >&2
+            exit 1
+          fi
+          if ! jq -e --arg sha "${SOURCE_SHA}" '
+            .source_revisions["ci-imgs"] == $sha and
+            any(.release_units[]; .id == "container:ci-images" and .source_revision == $sha)
+          ' "${train}" > /dev/null; then
+            echo 'The train does not build container:ci-images from this ci-imgs commit' >&2
+            exit 1
+          fi
+          version=$(jq -r '.version_contract.package_versions.container' "${train}")
+          if [[ "${version}" != "${RAPIDS_VERSION_MAJOR_MINOR}" ]]; then
+            echo "The train's container version ${version} is not the caller's ${RAPIDS_VERSION_MAJOR_MINOR}" >&2
+            exit 1
+          fi
+          if [[ "$(cut -d. -f1,2 VERSION)" != "${version}" ]]; then
+            echo 'CI image source VERSION does not match the frozen train container version' >&2
+            exit 1
+          fi
+          # The rows are fixed in the release file; ci-imgs at the train's commit must still produce exactly them.
+          # The reuse plan may pass only the rows that build, so the whole matrix comes separately.
+          matrix=$(ci/compute-candidate-matrix.sh)
+          if ! jq -e --argjson row "${ROW}" --argjson full "${FULL_MATRIX}" \
+            '(.include | sort) == ($full.include | sort) and any($full.include[]; . == $row)' <<<"${matrix}" > /dev/null; then
+            echo "::error title=ci-imgs matrix changed::ci-imgs ${SOURCE_SHA} no longer produces the release file's image matrix, or it lacks this row. Regenerate the release's ci-imgs matrix and its release workflow." >&2
+            exit 1
+          fi
+          # The image key, as in the image map and the train's bases: <repository>:<variant>-<arch>.
+          variant="${IMAGE_NAME#"rapidsai/${IMAGE_REPO}:"}"
+          if [[ "${IMAGE_REPO}" != ci-conda && "${IMAGE_REPO}" != ci-wheel ]] || [[ "${ARCH}" != amd64 && "${ARCH}" != arm64 ]] \
+            || [[ "${variant}" == "${IMAGE_NAME}" || ! "${variant}" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]]; then
+            echo "unexpected image ${IMAGE_NAME} (${IMAGE_REPO}, ${ARCH})" >&2
+            exit 1
+          fi
+          key="${IMAGE_REPO}:${variant}-${ARCH}"
+          # The bases this image builds FROM, pinned by digest when the planner recorded them; a train from before
+          # candidate_base_images records none and its ci-imgs commit takes base tags.
+          bases=$(jq -rc --arg key "${key}" '
+            if has("candidate_image_bases") then
+              (.candidate_image_bases[$key] // error("the release train records no base images for \($key)")) | tojson
+            else "" end' "${train}")
+          # Named from the image, not the job index: the plan's filtered matrix renumbers the rows, and a reused
+          # image's binding and a built image's upload must never share a name in one run. The catalog upload takes
+          # only letters, digits, _ and -, so the variant's dots become underscores.
+          {
+            echo "artifact=ci-images-${IMAGE_REPO}-${variant//./_}-${ARCH}"
+            echo "base-images=${bases}"
+          } >> "${GITHUB_OUTPUT}"
+      - name: Prepare frozen candidate build inputs
+        uses: rapidsai/shared-actions/release-candidate-dependencies@b4b19f6db33651d9885733407eb9eae660700b45
+        env:
+          RELEASE_CANDIDATE_SHARED_ACTIONS_REPOSITORY: rapidsai/shared-actions
+          RELEASE_CANDIDATE_SHARED_ACTIONS_REVISION: 'b4b19f6db33651d9885733407eb9eae660700b45'
+        with:
+          package-escrow-bucket: ${{ inputs.package-escrow-bucket }}
+          package-escrow-region: ${{ inputs.package-escrow-region }}
+          package-escrow-snapshot: ${{ inputs.package-escrow-snapshot }}
+          package-escrow-channels: ${{ inputs.package-escrow-channels }}
+          producer-repository: rapidsai/ci-imgs
+          producer-sha: ${{ inputs.sha }}
+          candidate-train-sha256: ${{ inputs.candidate-train-sha256 }}
+          artifact-family: container
+          candidate-unit-id: container:ci-images
+          implementation-mode: direct
+          # These build images consume no train package dependencies or private channel.
+          prepare-conda-channel: 'false'
+          arch: ${{ matrix.ARCH }}
+          cuda-version: ${{ matrix.CUDA_VER }}
+          python-version: ${{ matrix.PYTHON_VER }}
+          row-entrypoint: ci-images-build-release
+          row-identity: ${{ inputs.candidate-row-identity }}
+          image-row: ${{ toJSON(matrix) }}
+      - name: Reuse this image from an earlier complete run
+        id: row-reuse
+        if: ${{ env.RELEASE_CANDIDATE_ROW_REUSE_KEY != '' }}
+        run: candidate-row-reuse
+      - name: Stage train-frozen gha-tools for image bootstrap
+        if: ${{ steps.row-reuse.outputs.reused != 'true' }}
+        run: ci/stage-candidate-gha-tools.sh
+      - name: Set up Docker Context for Buildx
+        if: ${{ steps.row-reuse.outputs.reused != 'true' }}
+        run: docker context create builders
+      - if: ${{ steps.row-reuse.outputs.reused != 'true' }}
+        uses: docker/setup-buildx-action@bb05f3f5519dd87d3ba754cc423b652a5edd6d2c # v4.2.0
+        with:
+          endpoint: builders
+          buildkitd-config: /etc/buildkit/buildkitd.toml
+          buildkitd-flags: --debug
+      - name: Generate frozen build arguments
+        id: args
+        if: ${{ steps.row-reuse.outputs.reused != 'true' }}
+        env:
+          CANDIDATE_IMAGE_MIRROR: 'true'
+          CANDIDATE_GHA_TOOLS_SOURCE: 'true'
+          # {build argument: "<tag>@sha256:<digest>"} from the train; ci-imgs checks each against its own tags.
+          CANDIDATE_BASE_IMAGES: ${{ steps.row.outputs.base-images }}
+        run: ci/compute-build-args.sh
+      - name: Preserve the CI wheel base environment
+        if: ${{ matrix.DOCKERFILE == 'ci-wheel.Dockerfile' && steps.row-reuse.outputs.reused != 'true' }}
+        env:
+          DOCKERFILE: ${{ matrix.DOCKERFILE }}
+          BASE_IMAGE: ${{ steps.args.outputs.BASE_IMAGE }}
+        run: ci/sync-base-env.sh "${BASE_IMAGE}" "${DOCKERFILE}"
+      - name: Name the GHCR candidate image and layer cache
+        id: ghcr
+        if: ${{ steps.row-reuse.outputs.reused != 'true' }}
+        env:
+          IMAGE_REPO: ${{ matrix.IMAGE_REPO }}
+          IMAGE_NAME: ${{ matrix.IMAGE_NAME }}
+          ARCH: ${{ matrix.ARCH }}
+          TRAIN_SHA256: ${{ inputs.candidate-train-sha256 }}
+        run: |
+          set -euo pipefail
+          [[ "${IMAGE_REPO}" == ci-conda || "${IMAGE_REPO}" == ci-wheel ]] || { echo "unexpected image repository ${IMAGE_REPO}" >&2; exit 1; }
+          [[ "${ARCH}" == amd64 || "${ARCH}" == arm64 ]] || { echo "unexpected architecture ${ARCH}" >&2; exit 1; }
+          [[ "${TRAIN_SHA256}" =~ ^[0-9a-f]{64}$ ]] || { echo 'candidate-train-sha256 must be a SHA-256' >&2; exit 1; }
+          variant="${IMAGE_NAME#*:}"
+          if [[ "${IMAGE_NAME}" != *:* || ! "${variant}" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]]; then
+            echo "unexpected image name ${IMAGE_NAME}" >&2
+            exit 1
+          fi
+          tag="${TRAIN_SHA256}-${variant}-${ARCH}"
+          cache_tag="${IMAGE_REPO}-${variant}-${ARCH}"
+          if (( ${#tag} > 128 || ${#cache_tag} > 128 )); then
+            echo "image tag for ${IMAGE_NAME} is longer than 128 characters" >&2
+            exit 1
+          fi
+          {
+            echo "image=ghcr.io/rapidsai/release-candidates/${IMAGE_REPO}:${tag}"
+            echo "cache=ghcr.io/rapidsai/release-candidates/buildcache:${cache_tag}"
+          } >> "${GITHUB_OUTPUT}"
+      - name: Log in to GHCR for candidate images
+        if: ${{ steps.row-reuse.outputs.reused != 'true' }}
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - name: Build the real CI image into private GHCR
+        id: build
+        if: ${{ steps.row-reuse.outputs.reused != 'true' }}
+        uses: docker/build-push-action@53b7df96c91f9c12dcc8a07bcb9ccacbed38856a # v7.3.0
+        env:
+          # One summary block and build-record artifact per image row floods the release run's page.
+          DOCKER_BUILD_SUMMARY: false
+          DOCKER_BUILD_RECORD_UPLOAD: false
+        with:
+          context: context
+          file: ${{ matrix.DOCKERFILE }}
+          target: ${{ matrix.DOCKER_TARGET }}
+          platforms: linux/${{ matrix.ARCH }}
+          pull: true
+          push: false
+          cache-from: |
+            type=registry,ref=${{ steps.ghcr.outputs.cache }}
+            type=registry,ref=${{ matrix.MAIN_CACHE_IMAGE_NAME }}-buildcache-${{ matrix.ARCH }}
+          cache-to: type=registry,ref=${{ steps.ghcr.outputs.cache }},mode=max,oci-mediatypes=true,image-manifest=true
+          build-args: ${{ steps.args.outputs.ARGS }}
+          # No `tags`: buildx pushes a registry export to every tag (release run 45474940796 tried docker.io). The
+          # only export is the private GHCR image; S3 keeps a record of it, not an archive.
+          outputs: |
+            type=registry,name=${{ steps.ghcr.outputs.image }},oci-mediatypes=true
+          provenance: false
+          sbom: false
+          secrets: |
+            GH_TOKEN=${{ github.token }}
+      - name: Write the GHCR image record
+        id: record
+        if: ${{ steps.row-reuse.outputs.reused != 'true' }}
+        env:
+          IMAGE: ${{ steps.ghcr.outputs.image }}
+          DIGEST: ${{ steps.build.outputs.digest }}
+          IMAGE_REPO: ${{ matrix.IMAGE_REPO }}
+          IMAGE_NAME: ${{ matrix.IMAGE_NAME }}
+          ARCH: ${{ matrix.ARCH }}
+        run: |
+          set -euo pipefail
+          [[ "${DIGEST}" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "the build reported no image digest" >&2; exit 1; }
+          [[ "${IMAGE_REPO}" == ci-conda || "${IMAGE_REPO}" == ci-wheel ]] || { echo "unexpected image repository ${IMAGE_REPO}" >&2; exit 1; }
+          [[ "${ARCH}" == amd64 || "${ARCH}" == arm64 ]] || { echo "unexpected architecture ${ARCH}" >&2; exit 1; }
+          repository="rapidsai/release-candidates/${IMAGE_REPO}"
+          [[ "${IMAGE}" == "ghcr.io/${repository}:"* ]] || { echo "unexpected candidate image ${IMAGE}" >&2; exit 1; }
+          variant="${IMAGE_NAME#*:}"
+          if [[ "${IMAGE_NAME}" != "rapidsai/${IMAGE_REPO}:${variant}" || "${variant}" != "${RAPIDS_VERSION_MAJOR_MINOR}-"* \
+            || ! "${variant}" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]]; then
+            echo "image ${IMAGE_NAME} does not match the frozen container version ${RAPIDS_VERSION_MAJOR_MINOR}" >&2
+            exit 1
+          fi
+          # Read the pushed manifest back by digest. Its exact bytes must hash to that digest; inspect may add one
+          # trailing newline, which is not part of the manifest.
+          raw="${RUNNER_TEMP}/ghcr-manifest.json"
+          docker buildx imagetools inspect "ghcr.io/${repository}@${DIGEST}" --raw > "${raw}.out"
+          cp "${raw}.out" "${raw}"
+          if [[ "sha256:$(sha256sum "${raw}" | awk '{print $1}')" != "${DIGEST}" ]]; then
+            head -c -1 "${raw}.out" > "${raw}"
+            if [[ "$(tail -c 1 "${raw}.out" | od -An -c | tr -d ' ')" != '\n' \
+              || "sha256:$(sha256sum "${raw}" | awk '{print $1}')" != "${DIGEST}" ]]; then
+              echo "GHCR returned a manifest that is not ${DIGEST}" >&2
+              exit 1
+            fi
+          fi
+          if ! jq -e '.mediaType == "application/vnd.oci.image.manifest.v1+json"
+              and (.config.digest | type == "string" and test("^sha256:[0-9a-f]{64}$"))' "${raw}" > /dev/null; then
+            echo "GHCR image ${DIGEST} is not a single OCI image manifest" >&2
+            exit 1
+          fi
+          directory=.release-candidate-artifacts/container
+          mkdir -p "${directory}"
+          jq -n --arg repository "${repository}" --arg digest "${DIGEST}" \
+            --arg config "$(jq -r '.config.digest' "${raw}")" --arg platform "linux/${ARCH}" \
+            --argjson size "$(wc -c < "${raw}")" \
+            '{schema_version: 1, registry: "ghcr.io", repository: $repository, digest: $digest,
+              media_type: "application/vnd.oci.image.manifest.v1+json", config_digest: $config,
+              platform: $platform, size: $size}' > "${directory}/image-${IMAGE_REPO}-${variant}-${ARCH}.oci-image.json"
+          # The same package identity ci-imgs wrote for the archive, so the catalog entry keeps its identity.
+          jq -n --arg name "docker.io/rapidsai/${IMAGE_REPO}" --arg version "${RAPIDS_VERSION_MAJOR_MINOR}" \
+            --arg build "${variant}-${ARCH}" --arg platform "linux/${ARCH}" \
+            '{ecosystem: "container", name: $name, version: $version, build: $build, platform: $platform}' \
+            > "${directory}/package-identity.json"
+          echo "Candidate image ghcr.io/${repository}@${DIGEST}"
+      - if: ${{ steps.row-reuse.outputs.reused != 'true' }}
+        uses: aws-actions/configure-aws-credentials@517a711dbcd0e402f90c77e7e2f81e849156e31d # v6.2.2
+        with:
+          aws-region: us-east-2
+          role-duration-seconds: 3600
+          role-to-assume: arn:aws:iam::279114543810:role/gha-oidc-rc-release-build
+      - name: Publish run-bound private image catalog
+        if: ${{ steps.row-reuse.outputs.reused != 'true' }}
+        uses: rapidsai/shared-actions/release-catalog-dispatch@b4b19f6db33651d9885733407eb9eae660700b45
+        with:
+          producer-repository: rapidsai/ci-imgs
+          config: >-
+            {"release_catalog_key":"container:ci-images",
+            "artifact_directory":".release-candidate-artifacts/container",
+            "artifacts":[{"path":"*.oci-image.json","package_identity_file":"package-identity.json"}]}
+          source-artifact-name: ${{ steps.row.outputs.artifact }}
+          candidate-train-sha256: ${{ inputs.candidate-train-sha256 }}
+          candidate-matrix-arch: ${{ matrix.ARCH }}
+          candidate-matrix-cuda-version: ${{ matrix.CUDA_VER }}
+          candidate-matrix-python-version: ${{ matrix.PYTHON_VER }}
+          upload-to-s3: 'true'
+      # Names the escrow snapshot and what this row took from it, failed build included (refused packages are listed);
+      # a no-op when the escrow is off.
+      - name: Report what this job took from the package escrow
+        if: ${{ (!cancelled()) && steps.row-reuse.outputs.reused != 'true' }}
+        uses: rapidsai/shared-actions/package-escrow-proxy/report@b4b19f6db33651d9885733407eb9eae660700b45
