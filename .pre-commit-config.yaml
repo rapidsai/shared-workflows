@@ -6,6 +6,22 @@ ci:
   skip: [actionlint-docker]
 
 repos:
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.14.10
+    hooks:
+      - id: ruff-check
+        files: &python-lint-files ^(tests/test_(candidate_image_matrix)\.py|ci/prepare_candidate_image_matrix\.py)$
+        args: ['--select=E,F,B,S', '--ignore=E501,S101']
+      - id: ruff-format
+        files: *python-lint-files
+  - repo: https://github.com/PyCQA/flake8
+    rev: 7.3.0
+    hooks:
+      - id: flake8
+        name: Publication contract bugbear checks without Ruff equivalents
+        files: *python-lint-files
+        additional_dependencies: [flake8-bugbear==25.10.21]
+        args: ['--select=B001,B036,B040,B042']
   - repo: https://github.com/pre-commit/pre-commit-hooks
     rev: v6.0.0
     hooks:
