@@ -1411,7 +1411,12 @@ def _row_channel(tmp_path):
             "plain-1-0.conda": "0",
         },
         "linux-aarch64": {"libcudf-1-cuda13_0.conda": "cuda13_0"},
-        "noarch": {"rapids-1-cuda13_202612110100_abc.conda": "cuda13_202612110100_abc", "tool-1-py_0.conda": "py_0"},
+        "noarch": {
+            "rapids-1-cuda13_202612110100_abc.conda": "cuda13_202612110100_abc",
+            "tool-1-py_0.conda": "py_0",
+            # dask-cuda's noarch: python recipe names the Python it was built with; any Python installs it.
+            "daskcuda-1-py312_202612110100_abc.conda": "py312_202612110100_abc",
+        },
     }
     channel = tmp_path / "channel"
     for subdir, files in builds.items():
@@ -1433,10 +1438,11 @@ def test_a_row_keeps_only_its_platform_cuda_major_and_python_archives(tmp_path):
         "linux-64/cudf-1-cuda13_py313_0.conda",
         "linux-64/libcudf-1-cuda13_0.conda",
         "linux-64/plain-1-0.conda",
+        "noarch/daskcuda-1-py312_202612110100_abc.conda",
         "noarch/rapids-1-cuda13_202612110100_abc.conda",
         "noarch/tool-1-py_0.conda",
     ]
-    assert (kept, dropped) == (5, 2)
+    assert (kept, dropped) == (6, 2)
 
 
 def test_an_arm_row_never_receives_x86_archives(tmp_path):

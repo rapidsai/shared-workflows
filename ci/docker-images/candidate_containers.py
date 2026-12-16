@@ -271,10 +271,13 @@ def row_package_filter(arch, cuda, python):
 def prune_candidate_channel(channel, destination, platform, cuda_major, python_tag):
     """Copy the archives one image row can install from the indexed channel, and return (kept, dropped) counts.
 
-    Only the row's platform and noarch are kept, and they must hold the train's `rapids` metapackage. Within them an archive is dropped only when its build string names
-    a different CUDA major (`cuda12`) or Python minor (`py312`) as a whole `_`-separated token; a build that names
-    neither is kept. Dropping every build of a train-owned name is not silent: conda cannot then take that name from
-    the channel, and verify-candidate-environment rejects a public substitute. The caller re-indexes `destination`.
+    Only the row's platform and noarch are kept, and they must hold the train's `rapids` metapackage. Within them an
+    archive is dropped only when its build string names a different CUDA major (`cuda12`) or, in the platform subdir
+    only, a different Python minor (`py312`) as a whole `_`-separated token; a build that names neither is kept. A
+    noarch archive installs on any Python, and some noarch recipes (dask-cuda) still put the Python they were built
+    with in the build string, so noarch archives keep any Python tag. Dropping every build of a train-owned name is
+    not silent: conda cannot then take that name from the channel, and verify-candidate-environment rejects a public
+    substitute. The caller re-indexes `destination`.
     """
     channel, destination = Path(channel), Path(destination)
     kept = dropped = 0
@@ -290,7 +293,9 @@ def prune_candidate_channel(channel, destination, platform, cuda_major, python_t
                 raise ValueError("private channel has an invalid package filename")
             tokens = str(record.get("build", "")).split("_")
             cuda_tags = {token for token in tokens if re.fullmatch(r"cuda[0-9]+", token)}
-            python_tags = {token for token in tokens if re.fullmatch(r"py[0-9]+", token)}
+            python_tags = (
+                {token for token in tokens if re.fullmatch(r"py[0-9]+", token)} if subdir != "noarch" else set()
+            )
             if (cuda_tags and f"cuda{cuda_major}" not in cuda_tags) or (python_tags and python_tag not in python_tags):
                 dropped += 1
                 continue
