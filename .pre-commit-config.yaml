@@ -46,8 +46,8 @@ repos:
   - repo: local
     hooks:
       - id: release-workflow-tests
-        name: matrix tests
-        entry: python -B -m pytest -q tests/test_compute_matrix_python_versions.py
+        name: image and matrix tests
+        entry: python -B -m pytest -q tests/test_candidate_image_matrix.py tests/test_compute_matrix_python_versions.py
         language: python
         additional_dependencies: [pytest==8.4.2, pyyaml==6.0.3]
         pass_filenames: false
