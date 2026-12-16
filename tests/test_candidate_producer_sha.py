@@ -38,6 +38,11 @@ def test_named_producer_also_names_its_commit(workflow, steps, index):
         assert inputs["producer-repository"] == "rapidsai/ci-imgs"
         assert inputs["producer-sha"] == "${{ inputs.sha }}"
         return
+    if workflow == "docker-images-build-release.yaml":
+        # Likewise: only rapidsai/docker, at the commit the train names.
+        assert inputs["producer-repository"] == "rapidsai/docker"
+        assert inputs["producer-sha"] == "${{ inputs.sha }}"
+        return
     if workflow.endswith("-build-release.yaml"):
         # Release entrypoints always build a named producer; the gate step refuses a blank or malformed one.
         assert inputs["producer-repository"] == "${{ inputs.repo }}"
@@ -51,7 +56,7 @@ def test_named_producer_also_names_its_commit(workflow, steps, index):
 
 @pytest.mark.parametrize(("workflow", "steps", "index"), STEPS)
 def test_producer_commit_is_resolved_before_dependencies(workflow, steps, index):
-    if workflow in ("custom-job-candidate.yaml", "ci-images-build-release.yaml"):
+    if workflow in ("custom-job-candidate.yaml", "ci-images-build-release.yaml", "docker-images-build-release.yaml"):
         pytest.skip("this entrypoint takes the producer commit from inputs.sha")
     earlier = []
     for step in steps[:index]:
