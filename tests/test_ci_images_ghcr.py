@@ -1,5 +1,5 @@
 # Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
-"""ci-imgs release rows push each image to private GHCR by digest, with a GHCR layer cache.
+"""ci-imgs release rows push each image to private GHCR by digest, with a private GHCR layer cache only.
 
 Release builds will run in these images by digest instead of public tags. S3 keeps only a small image record naming
 the pushed manifest by digest; collection reads that manifest back from GHCR instead of downloading an archive.
@@ -72,10 +72,11 @@ def test_the_layer_cache_lives_in_ghcr():
     assert build["with"]["cache-to"] == (
         "type=registry,ref=${{ steps.ghcr.outputs.cache }},mode=max,oci-mediatypes=true,image-manifest=true"
     )
+    # Only the private release cache: importing the public ci-imgs main build cache let layers that any main CI run
+    # produced end up in a release image, outside the train's control.
     cache_from = [line.strip() for line in build["with"]["cache-from"].strip().splitlines()]
-    assert cache_from[0] == "type=registry,ref=${{ steps.ghcr.outputs.cache }}"
-    # The public main cache stays a second source until the GHCR cache is warm.
-    assert cache_from[1] == "type=registry,ref=${{ matrix.MAIN_CACHE_IMAGE_NAME }}-buildcache-${{ matrix.ARCH }}"
+    assert cache_from == ["type=registry,ref=${{ steps.ghcr.outputs.cache }}"]
+    assert "MAIN_CACHE_IMAGE_NAME" not in WORKFLOW.read_text()
 
 
 def name_image(tmp_path, image_repo="ci-conda", image_name="rapidsai/ci-conda:26.12-cuda12.9.2-rockylinux8-py3.12",

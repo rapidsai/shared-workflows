@@ -8,7 +8,7 @@
 # Each row pushes its image to private GHCR (ghcr.io/rapidsai/release-candidates/<ci-conda|ci-wheel>) and uploads a
 # small image record naming that manifest by digest instead of an OCI archive; collection reads the manifest back
 # from GHCR. Release builds will run in these images by digest. The BuildKit layer cache is in the same private namespace and only
-# release runs write it; the public main cache stays a second source until it is warm. See rapids-work
+# release runs write it, and it is the only cache source: the public ci-imgs main cache is not imported. See rapids-work
 # plans/ghcr-candidate-images.md.
 #
 # Each row has a reuse key (rapids-work plans/per-row-reuse.md, 4a): its ci-imgs commit, matrix row, the tooling and
@@ -299,9 +299,9 @@ jobs:
           platforms: linux/${{ matrix.ARCH }}
           pull: true
           push: false
-          cache-from: |
-            type=registry,ref=${{ steps.ghcr.outputs.cache }}
-            type=registry,ref=${{ matrix.MAIN_CACHE_IMAGE_NAME }}-buildcache-${{ matrix.ARCH }}
+          # Only the private release cache, which only release runs write. The public ci-imgs main build cache was a
+          # second source, so a release image could take layers that any main CI run produced.
+          cache-from: type=registry,ref=${{ steps.ghcr.outputs.cache }}
           cache-to: type=registry,ref=${{ steps.ghcr.outputs.cache }},mode=max,oci-mediatypes=true,image-manifest=true
           build-args: ${{ steps.args.outputs.ARGS }}
           # No `tags`: buildx pushes a registry export to every tag (release run 45474940796 tried docker.io). The
