@@ -27,7 +27,7 @@
 # records (checked against its artifact index), skips every build, push and catalog step, and still uploads them,
 # so the `index` job reads the same record either way and checks the earlier image in GHCR by digest. The reuse plan job
 # that decides rows before they start is not wired for docker: its rows reuse in-row only. Needs shared-actions at
-# 026ed46 (Key rapidsai/docker image rows for reuse) or later; the pins name 3d56432, which adds the escrow report, the receipt, an explicit CA bundle for the escrow proxy and the external components' reviewed Conda channel, keys a paired base-and-notebooks row that names no image kind, and keys each package row on its own lock records.
+# 026ed46 (Key rapidsai/docker image rows for reuse) or later; the pins name b4b19f6, which adds the escrow report, the receipt, an explicit CA bundle for the escrow proxy and the external components' reviewed Conda channel, keys a paired base-and-notebooks row that names no image kind, keys each package row on its own lock records, and names a row's own changes when its CI image also builds.
 on:
   workflow_call:
     inputs:
@@ -210,10 +210,10 @@ jobs:
             exit 1
           fi
       - name: Prepare frozen candidate build inputs
-        uses: rapidsai/shared-actions/release-candidate-dependencies@3d5643248ff363e02877e729c30368ee000e30d5 # claude/row-closure-keys
+        uses: rapidsai/shared-actions/release-candidate-dependencies@b4b19f6db33651d9885733407eb9eae660700b45 # claude/row-closure-keys
         env:
           RELEASE_CANDIDATE_SHARED_ACTIONS_REPOSITORY: rapidsai/shared-actions
-          RELEASE_CANDIDATE_SHARED_ACTIONS_REVISION: '3d5643248ff363e02877e729c30368ee000e30d5'
+          RELEASE_CANDIDATE_SHARED_ACTIONS_REVISION: 'b4b19f6db33651d9885733407eb9eae660700b45'
         with:
           package-escrow-bucket: ${{ inputs.package-escrow-bucket }}
           package-escrow-region: ${{ inputs.package-escrow-region }}
@@ -459,7 +459,7 @@ jobs:
       # a later run reuses the pair or rebuilds it, never one image of it.
       - name: Publish run-bound private image catalog
         if: ${{ steps.row-reuse.outputs.reused != 'true' }}
-        uses: rapidsai/shared-actions/release-catalog-dispatch@3d5643248ff363e02877e729c30368ee000e30d5 # claude/row-closure-keys
+        uses: rapidsai/shared-actions/release-catalog-dispatch@b4b19f6db33651d9885733407eb9eae660700b45 # claude/row-closure-keys
         with:
           producer-repository: rapidsai/docker
           config: >-
@@ -477,7 +477,7 @@ jobs:
       # a successful build: this file allows no failure-path condition (see its index job).
       - name: Report what this job took from the package escrow
         if: ${{ steps.row-reuse.outputs.reused != 'true' }}
-        uses: rapidsai/shared-actions/package-escrow-proxy/report@3d5643248ff363e02877e729c30368ee000e30d5 # claude/row-closure-keys
+        uses: rapidsai/shared-actions/package-escrow-proxy/report@b4b19f6db33651d9885733407eb9eae660700b45 # claude/row-closure-keys
 
   index:
     name: index ${{ matrix.KIND }}, CUDA ${{ matrix.CUDA_VER }}
@@ -703,7 +703,7 @@ jobs:
           role-duration-seconds: 3600
           role-to-assume: arn:aws:iam::279114543810:role/gha-oidc-rc-release-build
       - name: Publish run-bound private index catalog
-        uses: rapidsai/shared-actions/release-catalog-dispatch@3d5643248ff363e02877e729c30368ee000e30d5 # claude/row-closure-keys
+        uses: rapidsai/shared-actions/release-catalog-dispatch@b4b19f6db33651d9885733407eb9eae660700b45 # claude/row-closure-keys
         with:
           producer-repository: rapidsai/docker
           config: >-
