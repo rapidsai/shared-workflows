@@ -117,6 +117,15 @@ on:
           or CUDA version. 'cuda_major' if the package is not dependent on
           operating system, Python minor version, or CPU architecture, but is
           dependent on CUDA major version."
+      staged-channels:
+        required: false
+        type: boolean
+        default: false
+        description: |
+          The build script stages several Conda channels in one job and reports each directory as the step output
+          <package>_output_dir (cudf's ci/build_conda.sh: its C++ channel and a separate Python channel). Only the
+          release entrypoint collects them, merging every reported channel into the row's catalog artifact; the CI and
+          candidate builds refuse it rather than upload one channel and drop the rest.
       cache-paths:
         type: string
         required: false
@@ -226,6 +235,16 @@ jobs:
         RAPIDS_RELEASE_CANDIDATE: true
         RAPIDS_DATETIME_STRING: ${{ inputs.build-datetime }}
     steps:
+      # Only conda-python-build-release.yaml collects every channel a script reports; here only
+      # RAPIDS_CONDA_BLD_OUTPUT_DIR would be uploaded and the other channels dropped.
+      - name: Refuse staged channels outside a release build
+        env:
+          STAGED_CHANNELS: ${{ inputs.staged-channels }}
+        run: |
+          if [[ "${STAGED_CHANNELS}" == true ]]; then
+            echo "staged-channels: only release builds (conda-python-build-release.yaml) collect staged channels" >&2
+            exit 1
+          fi
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: ${{ inputs.repo }}

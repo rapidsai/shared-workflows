@@ -1,8 +1,8 @@
 # Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 name: Prepare a wheel build
 description: >-
-  Check out the source and set up the workspace for a wheel build. Called by wheels-build-ci.yaml, which keeps
-  its own credentials, policy and upload steps around it.
+  Check out the source and set up the workspace for a wheel build. Shared by wheels-build-ci.yaml and
+  wheels-build-release.yaml; each workflow keeps its own credentials, policy and upload steps around it.
 
 inputs:
   repo:

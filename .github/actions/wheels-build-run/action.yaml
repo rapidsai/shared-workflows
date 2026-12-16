@@ -1,8 +1,8 @@
 # Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 name: Build a wheel
 description: >-
-  Run the project's wheel build script and name its output. Called by wheels-build-ci.yaml, which keeps its own
-  credentials, sccache gating and upload steps around it.
+  Run the project's wheel build script and name its output. Shared by wheels-build-ci.yaml and
+  wheels-build-release.yaml; each workflow keeps its own credentials, sccache gating and upload steps around it.
 
 inputs:
   script:
