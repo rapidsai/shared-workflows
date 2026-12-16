@@ -1,0 +1,14 @@
+name: Check the release compiler cache
+description: >-
+  Fail unless a compile on this runner is built by sccache-dist, written to the shared sccache bucket and then read
+  back, configured exactly as release build scripts configure sccache.
+
+runs:
+  using: composite
+  steps:
+    - name: Write and read back one compile
+      shell: bash
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+      # A login shell, as release builds use, so the image's compiler toolset is enabled.
+      run: bash -l "${ACTION_PATH}/check.sh"
