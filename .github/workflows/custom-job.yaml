@@ -1,3 +1,4 @@
+# Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 on:
   workflow_call:
     outputs:
@@ -5,7 +6,7 @@ on:
         description: |
           JSON object mapping docs project name to its PR preview URL, written by
           rapids-upload-docs (gha-tools) on pull-request builds. Empty otherwise.
-        value: ${{ jobs.build.outputs.docs-preview-urls }}
+        value: ${{ jobs.ci.outputs.docs-preview-urls }}
     inputs:
       build_type:
         description: "One of: [branch, nightly, pull-request, release-candidate]"
@@ -33,6 +34,14 @@ on:
       repo:
         description: "Git repo to check out, in '{org}/{repo}' form, e.g. 'rapidsai/cudf'"
         type: string
+      candidate-producer-repository-id:
+        description: "Numeric ID of the producer repository whose candidate-store role to assume; empty uses the caller's own. Forwarded to candidate mode only."
+        type: string
+        default: ''
+      candidate-role:
+        description: "Candidate-store role: 'producer' (default) or 'release-build'. Forwarded to candidate mode only."
+        type: string
+        default: 'producer'
       arch:
         description: "One of [amd64, arm64]. CPU architecture to run on."
         type: string
@@ -74,6 +83,10 @@ on:
           See 'name' input at https://github.com/actions/upload-artifact?tab=readme-ov-file#inputs
         type: string
         default: "result"
+      candidate-artifact-name:
+        description: "Safe, matrix-unique source name for this job's private candidate catalog entry."
+        type: string
+        default: ''
       continue-on-error:
         description: |
           If false (the default), treat job failures as workflow failures.
@@ -111,10 +124,63 @@ on:
         default: ''
         type: string
         required: false
+      package-escrow-bucket:
+        description: "Package escrow S3 bucket. Set with package-escrow-region and package-escrow-snapshot (all three or none) to resolve conda and PyPI packages from the escrow instead of the public indexes."
+        required: false
+        type: string
+        default: ""
+      package-escrow-region:
+        description: "AWS region of the package escrow bucket; see package-escrow-bucket."
+        required: false
+        type: string
+        default: ""
+      package-escrow-snapshot:
+        description: "Package escrow snapshot id recorded in the release train; see package-escrow-bucket."
+        required: false
+        type: string
+        default: ""
+      package-escrow-channels:
+        description: "Space-separated conda channels redirected to the escrow when it is enabled."
+        required: false
+        type: string
+        default: conda-forge
       candidate-train-sha256:
         description: "Canonical SHA-256 of the release train; required for release-candidate builds."
         type: string
         default: ""
+      candidate-docs:
+        description: "Prepare candidate Conda/Maven dependencies and stage RAPIDS_DOCS_DIR as a local catalog archive."
+        type: boolean
+        default: false
+      candidate-dependency-family:
+        description: "Optional release family whose declared upstream candidate dependencies this job needs (conda, wheel, maven, docs, or container)."
+        type: string
+        default: ''
+      candidate-unit-id:
+        description: "Exact release-train unit ID when it differs from <family>:<repository>."
+        type: string
+        default: ''
+      candidate-prepare-conda-channel:
+        description: "Build a local private Conda channel from exact train dependencies."
+        type: boolean
+        default: false
+      candidate-docs-directory:
+        description: "Rendered documentation directory to archive after the custom build script completes."
+        type: string
+        default: build/dirhtml
+      candidate-skip-github-artifact-upload:
+        description: "Skip the duplicate GitHub artifact upload when release-candidate output is cataloged to the private store."
+        type: boolean
+        default: false
+      candidate-cuda-version:
+        description: "CUDA version used to resolve candidate dependencies for this job matrix."
+        type: string
+        default: ""
+      candidate-python-version:
+        description: "Python version used to resolve candidate Conda dependencies for a documentation job."
+        type: string
+        default: ""
+
     secrets:
       alternative-gh-token:
         required: false
@@ -154,10 +220,6 @@ on:
           Will be available via an environment variable named by 'secrets.script-env-secret-3-key'.
         required: false
 
-defaults:
-  run:
-    shell: bash
-
 permissions:
   actions: read
   checks: none
@@ -174,154 +236,96 @@ permissions:
   statuses: none
 
 jobs:
-  build:
-    strategy:
-      fail-fast: false
-    runs-on: "linux-${{ inputs.arch }}-${{ inputs.node_type }}"
-    continue-on-error: ${{ inputs.continue-on-error }}
-    outputs:
-      docs-preview-urls: ${{ steps.run-script.outputs.docs-preview-urls }}
-    env:
-      RAPIDS_ARTIFACTS_DIR: ${{ github.workspace }}/artifacts
-    container:
-      image: ${{ inputs.container_image }} # zizmor: ignore[unpinned-images]
-      options: ${{ inputs.container-options }}
-      env:
-        NVIDIA_VISIBLE_DEVICES: ${{ env.NVIDIA_VISIBLE_DEVICES }}
-        RAPIDS_BUILD_TYPE: ${{ inputs.build_type }}
-        RAPIDS_DATETIME_STRING: ${{ inputs.build-datetime }}
-    steps:
-      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
-        with:
-          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
-          aws-region: ${{ vars.AWS_REGION }}
-          role-duration-seconds: 43200 # 12h
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: ${{ inputs.repo }}
-          ref: ${{ inputs.sha }}
-          fetch-depth: 0
-          persist-credentials: true
-      - name: Setup proxy cache
-        uses: nv-gha-runners/setup-proxy-cache@main
-        continue-on-error: true
-        with:
-          enable-apt: true
-          enable-conda: true
-          enable-pip: true
-          enable-pypi-anaconda: true
-      - name: Get PR Info
-        if: startsWith(github.ref_name, 'pull-request/')
-        id: get-pr-info
-        uses: nv-gha-runners/get-pr-info@main
-      - name: Add PR Info
-        if: startsWith(github.ref_name, 'pull-request/')
-        run: | # zizmor: ignore[template-injection]
-          echo "RAPIDS_BASE_BRANCH=${{ fromJSON(steps.get-pr-info.outputs.pr-info).base.ref }}" >> "${GITHUB_ENV}"
-      - name: Standardize repository information
-        uses: rapidsai/shared-actions/rapids-github-info@b4b19f6db33651d9885733407eb9eae660700b45
-        with:
-          repo: ${{ inputs.repo }}
-          branch: ${{ inputs.branch }}
-          date: ${{ inputs.date }}
-          sha: ${{ inputs.sha }}
-          build_workflow_name: ${{ inputs.build_workflow_name }}
-      # Install latest rapidsai/sccache client and configure sccache-dist
-      - name: Setup sccache-dist
-        uses: rapidsai/shared-actions/setup-sccache-dist@b4b19f6db33651d9885733407eb9eae660700b45
-        env:
-          AWS_REGION: "${{env.AWS_REGION}}"
-          AWS_ACCESS_KEY_ID: "${{env.AWS_ACCESS_KEY_ID}}"
-          AWS_SECRET_ACCESS_KEY: "${{env.AWS_SECRET_ACCESS_KEY}}"
-        with:
-          log-file: "${{ env.RAPIDS_ARTIFACTS_DIR }}/sccache.log"
-          request-timeout: ${{ inputs.sccache-dist-request-timeout }}
-      # Per the docs at https://docs.github.com/en/rest/rate-limit/rate-limit?apiVersion=2022-11-28#get-rate-limit-status-for-the-authenticated-user,
-      # checking '/rate_limit | jq .' should not itself count against any rate limits.
-      #
-      # gh CLI is pre-installed on Github-hosted runners, but may not be on self-hosted runners.
-      - name: Check GitHub API rate limits
-        run: |
-          if ! type gh >/dev/null; then
-              echo "'gh' CLI is not installed... skipping rate-limits check"
-          else
-              gh api /rate_limit | jq .
-          fi
-        env:
-          # NEEDS alternative-gh-token - API limits need to be for whatever token is used for upload/download. Repo token may be a different pool for rate limits.
-          GH_TOKEN: ${{ secrets.alternative-gh-token || github.token }}
-      - name: Get RAPIDS License Builder
-        if: ${{ inputs.requires_license_builder }}
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: "rapidsai/spdx-license-builder"
-          ref: "refs/heads/main"
-          path: "./tool/"
-          fetch-depth: 0
-          persist-credentials: false
-      # cannot put possibly-null things as keys in the 'env:' mapping, so need to process these in a script
-      - name: Set secrets in script env
-        run: |
-          set_env_var() {
-            local input_prefix="script-env-secret-$1"
-            local key_str=$2
-            local val_str=$3
-            if test -n "${val_str}"; then
-              if ! test -n "${key_str}"; then
-                echo "ERROR: '${input_prefix}-value' non-empty but '${input_prefix}-key' is empty. Set '${input_prefix}-key'."
-                exit 1
-              fi
-              echo "${key_str}=${val_str}" >> "${GITHUB_ENV}"
-            fi
-          }
-          set_env_var '1' "${SECRET_1_NAME}" "${SECRET_1_VALUE}"
-          set_env_var '2' "${SECRET_2_NAME}" "${SECRET_2_VALUE}"
-          set_env_var '3' "${SECRET_3_NAME}" "${SECRET_3_VALUE}"
-        env:
-          SECRET_1_NAME: ${{ secrets.script-env-secret-1-key }}
-          SECRET_1_VALUE: ${{ secrets.script-env-secret-1-value }}
-          SECRET_2_NAME: ${{ secrets.script-env-secret-2-key }}
-          SECRET_2_VALUE: ${{ secrets.script-env-secret-2-value }}
-          SECRET_3_NAME: ${{ secrets.script-env-secret-3-key }}
-          SECRET_3_VALUE: ${{ secrets.script-env-secret-3-value }}
-      - name: Run script
-        id: run-script
-        run: |
-          ulimit -n "$(ulimit -Hn)"
-          $INPUTS_SCRIPT
-        env:
-          # NEEDS alternative-gh-token - may require a token with more permissions
-          GH_TOKEN: ${{ secrets.alternative-gh-token || github.token }}
-          INPUTS_SCRIPT: ${{ inputs.script }}
-          # opt out of conda sharded repodata
-          #
-          # TODO: remove these when this is resolved: https://github.com/conda/infrastructure/issues/1286#issuecomment-4628580232
-          CONDA_PLUGINS_USE_SHARDED_REPODATA: false
-          MAMBA_USE_SHARDED_REPODATA: false
-          RATTLER_SHARDED: false
-      - name: Upload file to GitHub Artifact
-        if: ${{ inputs.build_type != 'release-candidate' }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: ${{ inputs.artifact-name }}
-          path: ${{ inputs.file_to_upload }}
-          if-no-files-found: ignore
-      - name: Configure release-candidate store credentials
-        if: ${{ inputs.build_type == 'release-candidate' }}
-        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
-        with:
-          aws-region: us-east-2
-          role-duration-seconds: 43200 # 12h
-          role-to-assume: arn:aws:iam::279114543810:role/gha-oidc-rapids-release-candidates
-      - name: Create release catalog companion
-        if: ${{ inputs.build_type == 'release-candidate' && inputs.release-catalog-config != '' }}
-        uses: rapidsai/shared-actions/release-catalog@b4b19f6db33651d9885733407eb9eae660700b45
-        with:
-          config: ${{ inputs.release-catalog-config }}
-          source-artifact-name: ${{ inputs.artifact-name }}
-          source-sha: ${{ env.RAPIDS_SHA }}
-          candidate-train-sha256: ${{ inputs.candidate-train-sha256 }}
-          upload-to-s3: 'true'
-      - name: Upload additional artifacts
-        if: ${{ !cancelled() && inputs.build_type != 'release-candidate' }}
-        run: rapids-upload-artifacts-dir "custom-job-$(arch)"
+  validate:
+    uses: $/.github/workflows/evaluate-build-policy.yaml
+    permissions: {}
+    with:
+      inputs-json: ${{ toJSON(inputs) }}
+      validate-inputs: true
+      custom-job: true
+      candidate-defaults-json: >-
+        {
+          "candidate-artifact-name": "",
+          "release-catalog-config": "",
+          "candidate-train-sha256": "",
+          "candidate-producer-repository-id": "",
+          "candidate-role": "producer",
+          "candidate-docs": false,
+          "candidate-dependency-family": "",
+          "candidate-unit-id": "",
+          "candidate-prepare-conda-channel": false,
+          "candidate-docs-directory": "build/dirhtml",
+          "candidate-skip-github-artifact-upload": false,
+          "candidate-cuda-version": "",
+          "candidate-python-version": ""
+        }
+  ci:
+    needs: validate
+    if: ${{ needs.validate.outputs.run-ci == 'true' }}
+    uses: $/.github/workflows/custom-job-ci.yaml
+    secrets:
+      alternative-gh-token: ${{ secrets.alternative-gh-token }}
+      script-env-secret-1-key: ${{ secrets.script-env-secret-1-key }}
+      script-env-secret-1-value: ${{ secrets.script-env-secret-1-value }}
+      script-env-secret-2-key: ${{ secrets.script-env-secret-2-key }}
+      script-env-secret-2-value: ${{ secrets.script-env-secret-2-value }}
+      script-env-secret-3-key: ${{ secrets.script-env-secret-3-key }}
+      script-env-secret-3-value: ${{ secrets.script-env-secret-3-value }}
+    with:
+      build_type: ${{ inputs.build_type }}
+      branch: ${{ inputs.branch }}
+      date: ${{ inputs.date }}
+      sha: ${{ inputs.sha }}
+      build-datetime: ${{ inputs.build-datetime }}
+      repo: ${{ inputs.repo }}
+      arch: ${{ inputs.arch }}
+      node_type: ${{ inputs.node_type }}
+      container_image: ${{ inputs.container_image }}
+      container-options: ${{ inputs.container-options }}
+      script: ${{ inputs.script }}
+      file_to_upload: ${{ inputs.file_to_upload }}
+      artifact-name: ${{ inputs.artifact-name }}
+      continue-on-error: ${{ inputs.continue-on-error }}
+      build_workflow_name: ${{ inputs.build_workflow_name }}
+      sccache-dist-request-timeout: ${{ inputs.sccache-dist-request-timeout }}
+      sccache-dist-token-secret-name: ${{ inputs.sccache-dist-token-secret-name }}
+      requires_license_builder: ${{ inputs.requires_license_builder }}
+  candidate:
+    needs: validate
+    if: ${{ needs.validate.outputs.run-candidate == 'true' }}
+    uses: $/.github/workflows/custom-job-candidate.yaml
+    with:
+      package-escrow-bucket: ${{ inputs.package-escrow-bucket }}
+      package-escrow-region: ${{ inputs.package-escrow-region }}
+      package-escrow-snapshot: ${{ inputs.package-escrow-snapshot }}
+      package-escrow-channels: ${{ inputs.package-escrow-channels }}
+      branch: ${{ inputs.branch }}
+      date: ${{ inputs.date }}
+      sha: ${{ inputs.sha }}
+      build-datetime: ${{ inputs.build-datetime }}
+      repo: ${{ inputs.repo }}
+      candidate-producer-repository-id: ${{ inputs.candidate-producer-repository-id }}
+      candidate-role: ${{ inputs.candidate-role }}
+      arch: ${{ inputs.arch }}
+      node_type: ${{ inputs.node_type }}
+      container_image: ${{ inputs.container_image }}
+      container-options: ${{ inputs.container-options }}
+      script: ${{ inputs.script }}
+      file_to_upload: ${{ inputs.file_to_upload }}
+      artifact-name: ${{ inputs.artifact-name }}
+      candidate-artifact-name: ${{ inputs.candidate-artifact-name }}
+      continue-on-error: ${{ inputs.continue-on-error }}
+      build_workflow_name: ${{ inputs.build_workflow_name }}
+      sccache-dist-request-timeout: ${{ inputs.sccache-dist-request-timeout }}
+      sccache-dist-token-secret-name: ${{ inputs.sccache-dist-token-secret-name }}
+      requires_license_builder: ${{ inputs.requires_license_builder }}
+      release-catalog-config: ${{ inputs.release-catalog-config }}
+      candidate-train-sha256: ${{ inputs.candidate-train-sha256 }}
+      candidate-docs: ${{ inputs.candidate-docs }}
+      candidate-dependency-family: ${{ inputs.candidate-dependency-family }}
+      candidate-unit-id: ${{ inputs.candidate-unit-id }}
+      candidate-prepare-conda-channel: ${{ inputs.candidate-prepare-conda-channel }}
+      candidate-docs-directory: ${{ inputs.candidate-docs-directory }}
+      candidate-skip-github-artifact-upload: ${{ inputs.candidate-skip-github-artifact-upload }}
+      candidate-cuda-version: ${{ inputs.candidate-cuda-version }}
+      candidate-python-version: ${{ inputs.candidate-python-version }}

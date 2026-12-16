@@ -85,3 +85,12 @@ def test_restriction_matching_nothing_fails(tmp_path):
     result, include = compute(tmp_path, "conda-python-build", "3.99")
     assert result.returncode != 0
     assert include is None
+
+
+@pytest.mark.parametrize("family", ["conda-cpp-build", "conda-python-build", "wheels-build"])
+def test_candidate_workflows_pass_the_restriction_to_their_matrix(family):
+    child = yaml.safe_load((ROOT / f".github/workflows/{family}-candidate.yaml").read_text())
+    inputs = child[True]["workflow_call"]["inputs"]
+    assert inputs["candidate-python-versions"]["default"] == ""
+    matrix_job = child["jobs"]["compute-matrix"]
+    assert matrix_job["with"]["python_versions"] == "${{ inputs.candidate-python-versions }}"

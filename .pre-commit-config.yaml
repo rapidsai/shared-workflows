@@ -10,7 +10,7 @@ repos:
     rev: v0.14.10
     hooks:
       - id: ruff-check
-        files: &python-lint-files ^(tests/test_(candidate_image_matrix)\.py|ci/prepare_candidate_image_matrix\.py)$
+        files: &python-lint-files ^(tests/test_(candidate_image_matrix|build_workflow_dispatch)\.py|ci/prepare_candidate_image_matrix\.py)$
         args: ['--select=E,F,B,S', '--ignore=E501,S101']
       - id: ruff-format
         files: *python-lint-files
@@ -41,7 +41,7 @@ repos:
     rev: v0.11.0.1-1
     hooks:
       - id: shellcheck
-        files: ^(\.github/actions/(select-candidate-version/select|evaluate-build-policy/evaluate)\.sh|ci/maven-publish/.*\.sh|tests/(select-candidate-version)\.sh)$
+        files: ^(\.github/actions/(select-candidate-version/select|evaluate-build-policy/evaluate|select-candidate-matrix/select)\.sh|ci/maven-publish/.*\.sh|tests/(candidate-workflow-contracts|select-candidate-version)\.sh)$
   - repo: https://github.com/rapidsai/pre-commit-hooks
     rev: v1.7.0
     hooks:
@@ -62,8 +62,8 @@ repos:
   - repo: local
     hooks:
       - id: release-workflow-tests
-        name: image and matrix tests
-        entry: python -B -m pytest -q tests/test_candidate_image_matrix.py tests/test_compute_matrix_python_versions.py
+        name: image, matrix and dispatch tests
+        entry: python -B -m pytest -q tests/test_candidate_image_matrix.py tests/test_compute_matrix_python_versions.py tests/test_build_workflow_dispatch.py
         language: python
         additional_dependencies: [pytest==8.4.2, pyyaml==6.0.3]
         pass_filenames: false
@@ -71,6 +71,12 @@ repos:
       - id: maven-publish-integration
         name: Maven publish baseline integration
         entry: bash ci/maven-publish/test_maven_central_publish_integration.sh
+        language: system
+        pass_filenames: false
+        always_run: true
+      - id: candidate-workflow-contracts
+        name: candidate workflow contracts
+        entry: bash tests/candidate-workflow-contracts.sh
         language: system
         pass_filenames: false
         always_run: true

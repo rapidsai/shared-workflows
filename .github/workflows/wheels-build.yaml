@@ -1,3 +1,4 @@
+# Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 name: Build RAPIDS wheels
 
 on:
@@ -25,6 +26,18 @@ on:
       repo:
         description: "Git repo to check out, in '{org}/{repo}' form, e.g. 'rapidsai/cudf'"
         type: string
+      candidate-producer-repository-id:
+        description: "Numeric ID of the producer repository whose candidate-store role to assume; empty uses the caller's own. Forwarded to candidate mode only."
+        type: string
+        default: ''
+      candidate-role:
+        description: "Candidate-store role: 'producer' (default) or 'release-build'. Forwarded to candidate mode only."
+        type: string
+        default: 'producer'
+      candidate-python-versions:
+        description: "Release-candidate Python versions, comma-separated; empty keeps all. Forwarded to candidate mode only."
+        type: string
+        default: ''
       build_type:
         description: "One of: [branch, nightly, pull-request, release-candidate]"
         required: true
@@ -80,6 +93,26 @@ on:
         default: true
         required: false
         description: "One of [true, false], true if artifacts should be uploaded to GitHub's artifact store"
+      package-escrow-bucket:
+        description: "Package escrow S3 bucket. Set with package-escrow-region and package-escrow-snapshot (all three or none) to resolve conda and PyPI packages from the escrow instead of the public indexes."
+        required: false
+        type: string
+        default: ""
+      package-escrow-region:
+        description: "AWS region of the package escrow bucket; see package-escrow-bucket."
+        required: false
+        type: string
+        default: ""
+      package-escrow-snapshot:
+        description: "Package escrow snapshot id recorded in the release train; see package-escrow-bucket."
+        required: false
+        type: string
+        default: ""
+      package-escrow-channels:
+        description: "Space-separated conda channels redirected to the escrow when it is enabled."
+        required: false
+        type: string
+        default: conda-forge
       candidate-train-sha256:
         description: "Canonical SHA-256 of the release train; required for release-candidate builds."
         type: string
@@ -166,10 +199,6 @@ on:
           Deploy key for 'extra-repo' (the key itself, not a secret name).
           Must be passed explicitly by the caller (this workflow cannot look up caller secrets by name).
 
-defaults:
-  run:
-    shell: bash
-
 permissions:
   actions: read
   checks: none
@@ -186,206 +215,86 @@ permissions:
   statuses: none
 
 jobs:
-  compute-matrix:
-    uses: $/.github/workflows/compute-matrix.yaml
+  validate:
+    uses: $/.github/workflows/evaluate-build-policy.yaml
+    permissions: {}
     with:
+      inputs-json: ${{ toJSON(inputs) }}
+      validate-inputs: true
+      candidate-defaults-json: >-
+        {
+          "candidate-train-sha256": "",
+          "candidate-producer-repository-id": "",
+          "candidate-role": "producer",
+          "candidate-python-versions": ""
+        }
+  ci:
+    needs: validate
+    if: ${{ needs.validate.outputs.run-ci == 'true' }}
+    uses: $/.github/workflows/wheels-build-ci.yaml
+    secrets:
+      alternative-gh-token: ${{ secrets.alternative-gh-token }}
+      extra-repo-deploy-key: ${{ secrets.extra-repo-deploy-key }}
+    with:
+      branch: ${{ inputs.branch }}
+      date: ${{ inputs.date }}
+      sha: ${{ inputs.sha }}
+      build-datetime: ${{ inputs.build-datetime }}
+      repo: ${{ inputs.repo }}
       build_type: ${{ inputs.build_type }}
-      matrix_name: wheels-build
+      script: ${{ inputs.script }}
+      package-name: ${{ inputs.package-name }}
+      package-type: ${{ inputs.package-type }}
+      pure-wheel: ${{ inputs.pure-wheel }}
+      append-cuda-suffix: ${{ inputs.append-cuda-suffix }}
+      node_type: ${{ inputs.node_type }}
       matrix_type: ${{ inputs.matrix_type }}
       matrix_filter: ${{ inputs.matrix_filter }}
-      pure_wheel: ${{ inputs.pure-wheel }}
-  build:
-    name: ${{ matrix.CUDA_VER }}, ${{ matrix.PY_VER }}, ${{ matrix.ARCH }}, ${{ matrix.LINUX_VER }}
-    needs: [compute-matrix]
-    strategy:
-      fail-fast: false
-      matrix: ${{ fromJSON(needs.compute-matrix.outputs.matrix) }}
-    runs-on: "linux-${{ matrix.ARCH }}-${{ inputs.node_type }}"
-    env:
-      GH_TOKEN: ${{ github.token }}
-      RAPIDS_ARTIFACTS_DIR: ${{ github.workspace }}/artifacts
-    container:
-      image: "rapidsai/ci-wheel:27.02-cuda${{ matrix.CUDA_VER }}-${{ matrix.LINUX_VER }}-py${{ matrix.PY_VER }}"
-      env:
-        RAPIDS_BUILD_TYPE: ${{ inputs.build_type }}
-        RAPIDS_DATETIME_STRING: ${{ inputs.build-datetime }}
-    steps:
-      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
-        with:
-          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
-          aws-region: ${{ vars.AWS_REGION }}
-          role-duration-seconds: 43200 # 12h
-
-      - name: checkout code repo
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: ${{ inputs.repo }}
-          ref: ${{ inputs.sha }}
-          fetch-depth: 0
-          persist-credentials: false
-
-      # Dependency clones launched by build tooling need credentials outside the checkout.
-      # The CI image already includes gh; use the automatic job token by default.
-      - name: Configure GitHub Git authentication
-        run: gh auth setup-git --hostname github.com
-      - name: Setup caller cache
-        if: inputs.cache-paths != '' || inputs.cache-key-prefix != '' || inputs.cache-key-files != '' || inputs.cache-environment != ''
-        uses: rapidsai/shared-actions/setup-caller-cache@b4b19f6db33651d9885733407eb9eae660700b45
-        with:
-          cache-paths: ${{ inputs.cache-paths }}
-          cache-key-prefix: ${{ inputs.cache-key-prefix }}
-          cache-key-files: ${{ inputs.cache-key-files }}
-          cache-key-matrix-fields: ${{ inputs.cache-key-matrix-fields }}
-          cache-environment: ${{ inputs.cache-environment }}
-          cache-read-only: ${{ inputs.cache-read-only }}
-          matrix: ${{ toJSON(matrix) }}
-      - name: Standardize repository information
-        uses: rapidsai/shared-actions/rapids-github-info@b4b19f6db33651d9885733407eb9eae660700b45
-        with:
-          repo: ${{ inputs.repo }}
-          branch: ${{ inputs.branch }}
-          date: ${{ inputs.date }}
-          sha: ${{ inputs.sha }}
-
-      - name: Preprocess extra repos
-        id: preprocess-extras
-        if: ${{ inputs.extra-repo != '' }}
-        env:
-          EXTRA_REPO: ${{ inputs.extra-repo }}
-        run: |
-          EXTRA_REPO_PATH=$(echo "$EXTRA_REPO" | cut -d "/"  -f 2)
-          echo "EXTRA_REPO_PATH=${EXTRA_REPO_PATH}" >> "${GITHUB_OUTPUT}"
-
-      - name: checkout extra repos
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        if: ${{ inputs.extra-repo != '' }}
-        with:
-          repository: ${{ inputs.extra-repo }}
-          ref: ${{ inputs.extra-repo-sha }}
-          path: "./${{ steps.preprocess-extras.outputs.EXTRA_REPO_PATH }}"
-          ssh-key: ${{ secrets.extra-repo-deploy-key }}
-          persist-credentials: false
-
-      - name: Setup proxy cache
-        uses: nv-gha-runners/setup-proxy-cache@main
-        continue-on-error: true
-        with:
-          enable-apt: true
-          enable-conda: true
-          enable-pip: true
-          enable-pypi-anaconda: true
-
-      - name: Setup sccache-dist
-        uses: rapidsai/shared-actions/setup-sccache-dist@b4b19f6db33651d9885733407eb9eae660700b45
-        env:
-          AWS_REGION: "${{env.AWS_REGION}}"
-          AWS_ACCESS_KEY_ID: "${{env.AWS_ACCESS_KEY_ID}}"
-          AWS_SECRET_ACCESS_KEY: "${{env.AWS_SECRET_ACCESS_KEY}}"
-        with:
-          log-file: "${{ env.RAPIDS_ARTIFACTS_DIR }}/sccache.log"
-          request-timeout: ${{ inputs.sccache-dist-request-timeout }}
-      # Per the docs at https://docs.github.com/en/rest/rate-limit/rate-limit?apiVersion=2022-11-28#get-rate-limit-status-for-the-authenticated-user,
-      # checking '/rate_limit | jq .' should not itself count against any rate limits.
-      #
-      # gh CLI is pre-installed on Github-hosted runners, but may not be on self-hosted runners.
-      - name: Check GitHub API rate limits
-        run: |
-          if ! type gh >/dev/null; then
-              echo "'gh' CLI is not installed... skipping rate-limits check"
-          else
-              gh api /rate_limit | jq .
-          fi
-        env:
-          # NEEDS alternative-gh-token - API limits need to be for whatever token is used for upload/download. Repo token may be a different pool for rate limits.
-          GH_TOKEN: ${{ secrets.alternative-gh-token || github.token }}
-      - name: Build and repair the wheel
-        id: build-wheel
-        run: |
-          ulimit -n "$(ulimit -Hn)"
-          # shellcheck disable=SC1090
-          source "${INPUTS_SCRIPT}"
-
-          # Capture RAPIDS_PACKAGE_NAME if set by the build script
-          if [[ -n "${RAPIDS_PACKAGE_NAME:-}" ]]; then
-            echo "rapids-package-name=${RAPIDS_PACKAGE_NAME}" >> "${GITHUB_OUTPUT}"
-          fi
-        env:
-          INPUTS_SCRIPT: "${{ inputs.script }}"
-          # NEEDS alternative-gh-token - may require a token with more permissions
-          GH_TOKEN: ${{ secrets.alternative-gh-token || github.token }}
-        # Use a shell that loads the rc file so that we get the compiler settings
-        shell: bash -leo pipefail {0}
-
-      - name: Get package name
-        if: ${{ inputs.upload-artifacts || inputs.build_type == 'release-candidate' }}
-        env:
-          # Pass RAPIDS_PACKAGE_NAME from build-wheel step if available
-          RAPIDS_PACKAGE_NAME: ${{ steps.build-wheel.outputs.rapids-package-name }}
-          # We won't need any of these after we switch over to `rapids-package-name` everywhere
-          APPEND_CUDA_SUFFIX: ${{ inputs.append-cuda-suffix }}
-          PACKAGE_NAME: ${{ inputs.package-name }}
-          PACKAGE_TYPE: ${{ inputs.package-type }}
-          PURE_WHEEL: ${{ inputs.pure-wheel }}
-        run: |
-          if [ -z "${PACKAGE_NAME}" ]; then
-            PACKAGE_NAME="${RAPIDS_REPOSITORY#*/}"
-          fi
-          export "RAPIDS_PY_CUDA_SUFFIX=$(rapids-wheel-ctk-name-gen "${RAPIDS_CUDA_VERSION}")"
-          if [ "${APPEND_CUDA_SUFFIX}" = "true" ]; then
-            export "RAPIDS_PY_WHEEL_NAME=${PACKAGE_NAME}_${RAPIDS_PY_CUDA_SUFFIX}"
-          else
-            export "RAPIDS_PY_WHEEL_NAME=${PACKAGE_NAME}"
-          fi
-          if [ "${PURE_WHEEL}" = "true" ]; then
-            export "RAPIDS_PY_WHEEL_PURE=1"
-          fi
-
-          # Use RAPIDS_PACKAGE_NAME from build step if available, otherwise check environment, otherwise generate default
-          if [[ -n "${RAPIDS_PACKAGE_NAME:-}" ]]; then
-            echo "RAPIDS_PACKAGE_NAME=${RAPIDS_PACKAGE_NAME}" >> "${GITHUB_OUTPUT}"
-          else
-            echo "RAPIDS_PACKAGE_NAME=$(rapids-package-name "wheel_${PACKAGE_TYPE}")" >> "${GITHUB_OUTPUT}"
-          fi
-          echo "WHEEL_OUTPUT_DIR=${RAPIDS_WHEEL_BLD_OUTPUT_DIR}" >> "${GITHUB_OUTPUT}"
-        id: package-name
-
-      - name: Show files to be uploaded
-        if: ${{ inputs.upload-artifacts || inputs.build_type == 'release-candidate' }}
-        env:
-          WHEEL_OUTPUT_DIR: ${{ steps.package-name.outputs.WHEEL_OUTPUT_DIR }}
-        run: |
-          echo "Contents of directory to be uploaded:"
-          ls -R "$WHEEL_OUTPUT_DIR"
-
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: ${{ inputs.upload-artifacts && inputs.build_type != 'release-candidate' }}
-        with:
-          if-no-files-found: 'error'
-          name: ${{ steps.package-name.outputs.RAPIDS_PACKAGE_NAME }}
-          path: ${{ steps.package-name.outputs.WHEEL_OUTPUT_DIR }}
-          compression-level: 0
-
-      - name: Configure release-candidate store credentials
-        if: ${{ inputs.build_type == 'release-candidate' }}
-        uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
-        with:
-          aws-region: us-east-2
-          role-duration-seconds: 43200 # 12h
-          role-to-assume: arn:aws:iam::279114543810:role/gha-oidc-rapids-release-candidates
-      - name: Create wheel release catalog companion
-        if: ${{ inputs.build_type == 'release-candidate' }}
-        uses: rapidsai/shared-actions/release-catalog@b4b19f6db33651d9885733407eb9eae660700b45
-        with:
-          config: >-
-            {
-              "release_catalog_key": ${{ toJSON(format('wheel:{0}', github.event.repository.name)) }},
-              "artifact_directory": ${{ toJSON(steps.package-name.outputs.WHEEL_OUTPUT_DIR) }}
-            }
-          source-artifact-name: ${{ steps.package-name.outputs.RAPIDS_PACKAGE_NAME }}
-          source-sha: ${{ env.RAPIDS_SHA }}
-          candidate-train-sha256: ${{ inputs.candidate-train-sha256 }}
-          upload-to-s3: 'true'
-
-      - name: Upload additional artifacts
-        if: ${{ !cancelled() && inputs.build_type != 'release-candidate' }}
-        run: rapids-upload-artifacts-dir "cuda${RAPIDS_CUDA_VERSION%%.*}_$(arch)_py${RAPIDS_PY_VERSION//.}"
+      upload-artifacts: ${{ inputs.upload-artifacts }}
+      extra-repo: ${{ inputs.extra-repo }}
+      extra-repo-sha: ${{ inputs.extra-repo-sha }}
+      sccache-dist-request-timeout: ${{ inputs.sccache-dist-request-timeout }}
+      sccache-dist-token-secret-name: ${{ inputs.sccache-dist-token-secret-name }}
+      cache-paths: ${{ inputs.cache-paths }}
+      cache-key-prefix: ${{ inputs.cache-key-prefix }}
+      cache-key-files: ${{ inputs.cache-key-files }}
+      cache-key-matrix-fields: ${{ inputs.cache-key-matrix-fields }}
+      cache-environment: ${{ inputs.cache-environment }}
+      cache-read-only: ${{ inputs.cache-read-only }}
+  candidate:
+    needs: validate
+    if: ${{ needs.validate.outputs.run-candidate == 'true' }}
+    uses: $/.github/workflows/wheels-build-candidate.yaml
+    with:
+      package-escrow-bucket: ${{ inputs.package-escrow-bucket }}
+      package-escrow-region: ${{ inputs.package-escrow-region }}
+      package-escrow-snapshot: ${{ inputs.package-escrow-snapshot }}
+      package-escrow-channels: ${{ inputs.package-escrow-channels }}
+      branch: ${{ inputs.branch }}
+      date: ${{ inputs.date }}
+      sha: ${{ inputs.sha }}
+      build-datetime: ${{ inputs.build-datetime }}
+      repo: ${{ inputs.repo }}
+      candidate-producer-repository-id: ${{ inputs.candidate-producer-repository-id }}
+      candidate-role: ${{ inputs.candidate-role }}
+      candidate-python-versions: ${{ inputs.candidate-python-versions }}
+      script: ${{ inputs.script }}
+      package-name: ${{ inputs.package-name }}
+      package-type: ${{ inputs.package-type }}
+      pure-wheel: ${{ inputs.pure-wheel }}
+      append-cuda-suffix: ${{ inputs.append-cuda-suffix }}
+      node_type: ${{ inputs.node_type }}
+      matrix_type: ${{ inputs.matrix_type }}
+      matrix_filter: ${{ inputs.matrix_filter }}
+      upload-artifacts: ${{ inputs.upload-artifacts }}
+      candidate-train-sha256: ${{ inputs.candidate-train-sha256 }}
+      extra-repo: ${{ inputs.extra-repo }}
+      extra-repo-sha: ${{ inputs.extra-repo-sha }}
+      sccache-dist-request-timeout: ${{ inputs.sccache-dist-request-timeout }}
+      sccache-dist-token-secret-name: ${{ inputs.sccache-dist-token-secret-name }}
+      cache-paths: ${{ inputs.cache-paths }}
+      cache-key-prefix: ${{ inputs.cache-key-prefix }}
+      cache-key-files: ${{ inputs.cache-key-files }}
+      cache-key-matrix-fields: ${{ inputs.cache-key-matrix-fields }}
+      cache-environment: ${{ inputs.cache-environment }}
+      cache-read-only: ${{ inputs.cache-read-only }}
