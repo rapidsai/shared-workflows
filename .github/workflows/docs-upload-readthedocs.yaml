@@ -3,8 +3,8 @@ on:
     inputs:
       artifact-name:
         description: |
-          Name of the GitHub Actions artifact with the built HTML, one folder per docs
-          project (as staged by rapids-upload-docs on pull-request builds).
+          Name of the GitHub Actions artifact with the built HTML, one top-level folder per docs
+          project.
         type: string
         required: true
       docs-project:
