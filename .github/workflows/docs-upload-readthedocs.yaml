@@ -8,7 +8,7 @@ on:
         type: string
         required: true
       docs-project:
-        description: "Folder in the artifact to upload (normally the Read the Docs project slug, e.g. rmm)"
+        description: "Read the Docs project slug, also the folder in the artifact to upload (e.g. rmm)"
         type: string
         required: true
     secrets:
@@ -45,6 +45,7 @@ jobs:
         uses: readthedocs/upload-action@80f3c6547919b97858e61ffbe3a4990a25959f9a # v1
         with:
           token: ${{ secrets.readthedocs-token }}
+          project-slug: ${{ inputs.docs-project }}
           html: docs-preview/${{ inputs.docs-project }}
           version-type: external
           version-name: ${{ steps.pr.outputs.number }}
