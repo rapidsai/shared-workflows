@@ -340,6 +340,22 @@ jobs:
           echo "## \`codecov\` is disabled in \`shared-workflows\`" >> "$GITHUB_STEP_SUMMARY"
           echo "" >> "$GITHUB_STEP_SUMMARY"
           echo "If you need it, comment in https://github.com/rapidsai/build-planning/issues/365" >> "$GITHUB_STEP_SUMMARY"
+      - name: Get additional artifacts name
+        id: additional-artifacts
+        if: "!cancelled()"
+        env:
+          RAPIDS_JOB_ID: ${{ job.check_run_id }}
+          RAPIDS_REPOSITORY: ${{ inputs.repo || github.repository }}
+        run: |
+          name="$(rapids-artifact-name logs conda-python-tests --cuda --job-id)"
+          echo "name=${name}" >> "${GITHUB_OUTPUT}"
+      - name: Upload additional artifacts to GitHub
+        if: "!cancelled()"
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.additional-artifacts.outputs.name }}
+          path: ${{ env.RAPIDS_ARTIFACTS_DIR }}
+          if-no-files-found: ignore
       - name: Upload additional artifacts
         if: "!cancelled()"
         run: rapids-upload-artifacts-dir "cuda${RAPIDS_CUDA_VERSION%%.*}_$(arch)_py${RAPIDS_PY_VERSION//.}_job${RAPIDS_JOB_ID}"

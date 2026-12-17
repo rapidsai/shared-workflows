@@ -322,6 +322,22 @@ jobs:
           source-sha: ${{ env.RAPIDS_SHA }}
           candidate-train-sha256: ${{ inputs.candidate-train-sha256 }}
           upload-to-s3: 'true'
+      - name: Get additional artifacts name
+        id: additional-artifacts
+        if: ${{ !cancelled() && inputs.build_type != 'release-candidate' }}
+        env:
+          RAPIDS_JOB_ID: ${{ job.check_run_id }}
+          RAPIDS_REPOSITORY: ${{ inputs.repo || github.repository }}
+        run: |
+          name="$(rapids-artifact-name logs custom-job --job-id)"
+          echo "name=${name}" >> "${GITHUB_OUTPUT}"
+      - name: Upload additional artifacts to GitHub
+        if: ${{ !cancelled() && inputs.build_type != 'release-candidate' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.additional-artifacts.outputs.name }}
+          path: ${{ env.RAPIDS_ARTIFACTS_DIR }}
+          if-no-files-found: ignore
       - name: Upload additional artifacts
         if: ${{ !cancelled() && inputs.build_type != 'release-candidate' }}
         run: rapids-upload-artifacts-dir "custom-job-$(arch)_job${RAPIDS_JOB_ID}"
