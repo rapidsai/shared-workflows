@@ -27,7 +27,7 @@
 # records (checked against its artifact index), skips every build, push and catalog step, and still uploads them,
 # so the `index` job reads the same record either way and checks the earlier image in GHCR by digest. The reuse plan job
 # that decides rows before they start is not wired for docker: its rows reuse in-row only. Needs shared-actions at
-# 026ed46 (Key rapidsai/docker image rows for reuse) or later; the pins name a261cce, which adds the escrow report, the receipt, an explicit CA bundle for the escrow proxy and the external components' reviewed Conda channel, keys a paired base-and-notebooks row that names no image kind, keys each package row on its own lock records, names a row's own changes when its CI image also builds, and condenses the release run's reuse summary.
+# 026ed46 (Key rapidsai/docker image rows for reuse) or later; the pins name 3ad8bfb, which adds the escrow report, the receipt, an explicit CA bundle for the escrow proxy and the external components' reviewed Conda channel, keys a paired base-and-notebooks row that names no image kind, keys each package row on its own lock records, names a row's own changes when its CI image also builds, condenses the release run's reuse summary, and gives the multiarch manifest job a train-inputs-only setup.
 on:
   workflow_call:
     inputs:
@@ -210,10 +210,10 @@ jobs:
             exit 1
           fi
       - name: Prepare frozen candidate build inputs
-        uses: rapidsai/shared-actions/release-candidate-dependencies@a261cce21110bb9f0b6ee16f2bf2cb8e911dab3c # claude/row-closure-keys
+        uses: rapidsai/shared-actions/release-candidate-dependencies@3ad8bfb4445bdf1d96510f83deea72d4264993b6 # claude/row-closure-keys
         env:
           RELEASE_CANDIDATE_SHARED_ACTIONS_REPOSITORY: rapidsai/shared-actions
-          RELEASE_CANDIDATE_SHARED_ACTIONS_REVISION: 'a261cce21110bb9f0b6ee16f2bf2cb8e911dab3c'
+          RELEASE_CANDIDATE_SHARED_ACTIONS_REVISION: '3ad8bfb4445bdf1d96510f83deea72d4264993b6'
         with:
           package-escrow-bucket: ${{ inputs.package-escrow-bucket }}
           package-escrow-region: ${{ inputs.package-escrow-region }}
@@ -433,16 +433,16 @@ jobs:
               > "${directory}/identity-${kind}.json"
             echo "Candidate image ghcr.io/rapidsai/release-candidates/${kind}@$(jq -r '.digest' "${directory}/image-${kind}-${BUILD}.oci-image.json")"
           done
-      # One artifact per kind: the index job downloads docker-image-record-<kind>-cuda<major>-*. A reused row
+      # One artifact per kind: the multiarch manifest job downloads docker-image-record-<kind>-cuda<major>-*. A reused row
       # uploads the records it fetched; a row that lacks either fails here.
-      - name: Upload the base image record for the index job
+      - name: Upload the base image record for the multiarch manifest job
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: docker-image-record-base-cuda${{ matrix.CUDA_TAG }}-${{ matrix.ARCH }}
           path: .release-candidate-artifacts/container/image-base-*.oci-image.json
           if-no-files-found: error
           retention-days: 7
-      - name: Upload the notebooks image record for the index job
+      - name: Upload the notebooks image record for the multiarch manifest job
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: docker-image-record-notebooks-cuda${{ matrix.CUDA_TAG }}-${{ matrix.ARCH }}
@@ -459,7 +459,7 @@ jobs:
       # a later run reuses the pair or rebuilds it, never one image of it.
       - name: Publish run-bound private image catalog
         if: ${{ steps.row-reuse.outputs.reused != 'true' }}
-        uses: rapidsai/shared-actions/release-catalog-dispatch@a261cce21110bb9f0b6ee16f2bf2cb8e911dab3c # claude/row-closure-keys
+        uses: rapidsai/shared-actions/release-catalog-dispatch@3ad8bfb4445bdf1d96510f83deea72d4264993b6 # claude/row-closure-keys
         with:
           producer-repository: rapidsai/docker
           config: >-
@@ -474,13 +474,13 @@ jobs:
           candidate-matrix-python-version: ${{ matrix.PYTHON_VER }}
           upload-to-s3: 'true'
       # Names the escrow snapshot and what this row took from it; a no-op when the escrow is off. Runs only after
-      # a successful build: this file allows no failure-path condition (see its index job).
+      # a successful build: this file allows no failure-path condition (see its multiarch manifest job).
       - name: Report what this job took from the package escrow
         if: ${{ steps.row-reuse.outputs.reused != 'true' }}
-        uses: rapidsai/shared-actions/package-escrow-proxy/report@a261cce21110bb9f0b6ee16f2bf2cb8e911dab3c # claude/row-closure-keys
+        uses: rapidsai/shared-actions/package-escrow-proxy/report@3ad8bfb4445bdf1d96510f83deea72d4264993b6 # claude/row-closure-keys
 
-  index:
-    name: index ${{ matrix.KIND }}, CUDA ${{ matrix.CUDA_VER }}
+  multiarch-manifest:
+    name: multiarch manifest ${{ matrix.KIND }}, CUDA ${{ matrix.CUDA_VER }}
     # Every build row of every variant has to succeed; there is deliberately no condition that runs this otherwise.
     needs: [plan, build]
     strategy:
@@ -702,8 +702,24 @@ jobs:
           aws-region: us-east-2
           role-duration-seconds: 3600
           role-to-assume: arn:aws:iam::279114543810:role/gha-oidc-rc-release-build
+      # The catalog upload needs the train's implementation revisions and the source and build input records, which
+      # only dependency setup exports (release run 50096370162 ran this job without it and failed every upload). This
+      # job builds and installs nothing, so setup reads the train alone: no matrix row, escrow or Conda channel.
+      - name: Read the frozen train's inputs
+        uses: rapidsai/shared-actions/release-candidate-dependencies@3ad8bfb4445bdf1d96510f83deea72d4264993b6 # claude/row-closure-keys
+        env:
+          RELEASE_CANDIDATE_SHARED_ACTIONS_REPOSITORY: rapidsai/shared-actions
+          RELEASE_CANDIDATE_SHARED_ACTIONS_REVISION: '3ad8bfb4445bdf1d96510f83deea72d4264993b6'
+        with:
+          producer-repository: rapidsai/docker
+          producer-sha: ${{ inputs.sha }}
+          candidate-train-sha256: ${{ inputs.candidate-train-sha256 }}
+          artifact-family: container
+          candidate-unit-id: container:rapids-docker
+          implementation-mode: direct
+          train-inputs-only: 'true'
       - name: Publish run-bound private index catalog
-        uses: rapidsai/shared-actions/release-catalog-dispatch@a261cce21110bb9f0b6ee16f2bf2cb8e911dab3c # claude/row-closure-keys
+        uses: rapidsai/shared-actions/release-catalog-dispatch@3ad8bfb4445bdf1d96510f83deea72d4264993b6 # claude/row-closure-keys
         with:
           producer-repository: rapidsai/docker
           config: >-

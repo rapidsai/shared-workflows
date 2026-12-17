@@ -223,7 +223,7 @@ jobs:
         run: gh auth setup-git --hostname github.com
       - name: Setup caller cache
         if: inputs.cache-paths != '' || inputs.cache-key-prefix != '' || inputs.cache-key-files != '' || inputs.cache-environment != ''
-        uses: rapidsai/shared-actions/setup-caller-cache@a261cce21110bb9f0b6ee16f2bf2cb8e911dab3c
+        uses: rapidsai/shared-actions/setup-caller-cache@3ad8bfb4445bdf1d96510f83deea72d4264993b6
         with:
           cache-paths: ${{ inputs.cache-paths }}
           cache-key-prefix: ${{ inputs.cache-key-prefix }}
@@ -233,7 +233,7 @@ jobs:
           cache-read-only: ${{ inputs.cache-read-only }}
           matrix: ${{ toJSON(matrix) }}
       - name: Standardize repository information
-        uses: rapidsai/shared-actions/rapids-github-info@a261cce21110bb9f0b6ee16f2bf2cb8e911dab3c
+        uses: rapidsai/shared-actions/rapids-github-info@3ad8bfb4445bdf1d96510f83deea72d4264993b6
         with:
           repo: ${{ inputs.repo }}
           branch: ${{ inputs.branch }}
@@ -253,7 +253,7 @@ jobs:
       # Install latest rapidsai/sccache client and configure sccache-dist
       - name: Setup sccache-dist
         if: ${{ !(github.ref_type == 'branch' && startsWith(github.ref_name, 'release-test-')) && !startsWith(github.head_ref, 'release-test-') }}
-        uses: rapidsai/shared-actions/setup-sccache-dist@a261cce21110bb9f0b6ee16f2bf2cb8e911dab3c
+        uses: rapidsai/shared-actions/setup-sccache-dist@3ad8bfb4445bdf1d96510f83deea72d4264993b6
         env:
           AWS_REGION: "${{env.AWS_REGION}}"
           AWS_ACCESS_KEY_ID: "${{env.AWS_ACCESS_KEY_ID}}"

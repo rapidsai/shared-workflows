@@ -107,7 +107,7 @@ def test_the_shared_actions_revision_env_names_the_sha_the_action_is_pinned_to()
             assert s["env"]["RELEASE_CANDIDATE_SHARED_ACTIONS_REPOSITORY"] == "rapidsai/shared-actions"
 
 
-REUSE_ACTIONS_SHA = "a261cce21110bb9f0b6ee16f2bf2cb8e911dab3c"
+REUSE_ACTIONS_SHA = "3ad8bfb4445bdf1d96510f83deea72d4264993b6"
 
 
 def test_every_shared_actions_step_uses_the_revision_that_keys_docker_rows():
@@ -122,7 +122,7 @@ def test_every_shared_actions_step_uses_the_revision_that_keys_docker_rows():
 def test_every_shared_actions_pin_names_its_readable_ref_in_a_comment():
     text = WORKFLOW.read_text()
     pins = re.findall(r"uses: rapidsai/shared-actions/\S+@[0-9a-f]{40}.*", text)
-    assert len(pins) == 4
+    assert len(pins) == 5
     assert all(pin.endswith(" # claude/row-closure-keys") for pin in pins), pins
 
 
@@ -132,18 +132,18 @@ def test_every_checkout_that_names_a_ref_names_a_commit_the_caller_pinned():
         if str(s.get("uses", "")).startswith("actions/checkout@"):
             assert s["with"]["persist-credentials"] is False
             refs.setdefault(job_name, []).append((s["with"].get("repository"), s["with"].get("ref")))
-    for job_name in ("build", "index"):
+    for job_name in ("build", "multiarch-manifest"):
         assert ("rapidsai/docker", "${{ inputs.sha }}") in refs[job_name]
         assert ("${{ job.workflow_repository }}", "${{ job.workflow_sha }}") in refs[job_name]
 
 
-def test_jobs_are_plan_then_per_arch_build_then_index():
-    assert list(document()["jobs"]) == ["plan", "build", "index"]
+def test_jobs_are_plan_then_per_arch_build_then_multiarch_manifest():
+    assert list(document()["jobs"]) == ["plan", "build", "multiarch-manifest"]
     assert document()["permissions"] == {}
 
 
 def test_the_index_runs_only_after_both_architectures_of_every_variant_succeeded():
-    index = job("index")
+    index = job("multiarch-manifest")
     assert sorted(index["needs"]) == ["build", "plan"]
     # No condition may let the index run after a failed, skipped or cancelled build row.
     assert "if" not in index
@@ -157,7 +157,7 @@ def test_the_index_runs_only_after_both_architectures_of_every_variant_succeeded
 
 def test_only_build_and_index_may_write_packages_and_the_plan_job_gets_no_token_scope():
     assert job("plan")["permissions"] == {"contents": "read"}
-    for name in ("build", "index"):
+    for name in ("build", "multiarch-manifest"):
         assert job(name)["permissions"] == {"contents": "read", "id-token": "write", "packages": "write"}
 
 
@@ -186,7 +186,7 @@ def test_the_caller_must_supply_the_frozen_identity_and_no_input_has_a_default()
         assert "default" not in spec, name
 
 
-@pytest.mark.parametrize("job_name", ["plan", "build", "index"])
+@pytest.mark.parametrize("job_name", ["plan", "build", "multiarch-manifest"])
 @pytest.mark.parametrize(
     "overrides",
     [
@@ -468,8 +468,8 @@ def test_build_steps_run_in_order_row_check_then_inputs_then_context_then_build_
             "build-base",
             "build-notebooks",
             "record",
-            "Upload the base image record for the index job",
-            "Upload the notebooks image record for the index job",
+            "Upload the base image record for the multiarch manifest job",
+            "Upload the notebooks image record for the multiarch manifest job",
             "Publish run-bound private image catalog",
         )
     ]
@@ -639,9 +639,9 @@ def test_notebooks_not_built_on_the_published_base_writes_no_record(tmp_path, no
 @pytest.mark.parametrize("kind", KINDS)
 def test_each_image_record_reaches_the_index_job_under_its_kind(kind):
     record, _ = step("build", "record")
-    upload, definition = step("build", f"Upload the {kind} image record for the index job")
+    upload, definition = step("build", f"Upload the {kind} image record for the multiarch manifest job")
     assert record < upload
-    # The index job downloads docker-image-record-<kind>-cuda<major>-*: one artifact per kind and architecture.
+    # The multiarch manifest job downloads docker-image-record-<kind>-cuda<major>-*: one artifact per kind and architecture.
     assert (
         definition["with"]["name"]
         == f"docker-image-record-{kind}-cuda${{{{ matrix.CUDA_TAG }}}}-${{{{ matrix.ARCH }}}}"
@@ -651,7 +651,7 @@ def test_each_image_record_reaches_the_index_job_under_its_kind(kind):
 
 
 def test_both_images_are_one_catalog_artifact_so_a_row_is_reused_whole_or_not_at_all():
-    last_upload, _ = step("build", "Upload the notebooks image record for the index job")
+    last_upload, _ = step("build", "Upload the notebooks image record for the multiarch manifest job")
     publish, dispatch = step("build", "Publish run-bound private image catalog")
     assert last_upload < publish
     config = json.loads(dispatch["with"]["config"])
@@ -772,7 +772,7 @@ def run_index(tmp_path, *, records=None, registry=None, create_status="0", **ove
         "RAPIDS_VERSION_MAJOR_MINOR": VERSION,
     }
     env.update(overrides)
-    result, _ = run_step("index", "index", tmp_path, env, cwd=work)
+    result, _ = run_step("multiarch-manifest", "index", tmp_path, env, cwd=work)
     log = (tmp_path / "docker-log").read_text().splitlines() if (tmp_path / "docker-log").exists() else []
     return result, work / ".release-candidate-artifacts" / "container", log
 
@@ -912,18 +912,47 @@ def test_a_failed_create_writes_no_record(tmp_path):
 
 
 def test_the_index_job_reads_only_this_variants_records_and_publishes_its_own_catalog_entry():
-    _, download = step("index", "Download this variant's two image records")
+    _, download = step("multiarch-manifest", "Download this variant's two image records")
     assert download["with"]["pattern"] == "docker-image-record-${{ matrix.KIND }}-cuda${{ matrix.CUDA_TAG }}-*"
     assert download["with"]["merge-multiple"] is True
     assert download["with"]["path"] == "records"
-    read, _ = step("index", "Download this variant's two image records")
-    make, _ = step("index", "index")
-    publish, dispatch = step("index", "Publish run-bound private index catalog")
+    read, _ = step("multiarch-manifest", "Download this variant's two image records")
+    make, _ = step("multiarch-manifest", "index")
+    publish, dispatch = step("multiarch-manifest", "Publish run-bound private index catalog")
     assert read < make < publish
     config = json.loads(dispatch["with"]["config"])
     assert config["release_catalog_key"] == "container:rapids-docker"
     assert config["artifacts"] == [{"path": "*.oci-index.json", "package_identity_file": "package-identity.json"}]
     assert dispatch["with"]["source-artifact-name"] == ("docker-index-${{ matrix.KIND }}-cuda${{ matrix.CUDA_TAG }}")
+
+
+def test_the_multiarch_manifest_job_is_named_for_what_it_makes():
+    assert job("multiarch-manifest")["name"] == "multiarch manifest ${{ matrix.KIND }}, CUDA ${{ matrix.CUDA_VER }}"
+
+
+def test_the_multiarch_manifest_job_sets_up_the_trains_inputs_alone_before_it_publishes():
+    # Its catalog upload needs the train's implementation revisions and source and build input records, which only
+    # dependency setup exports; the job ran without it and every manifest upload failed (release run 50096370162).
+    setup_index, setup = step("multiarch-manifest", "Read the frozen train's inputs")
+    publish, _ = step("multiarch-manifest", "Publish run-bound private index catalog")
+    assert setup_index + 1 == publish
+    credentials = job("multiarch-manifest")["steps"][setup_index - 1]
+    assert credentials["uses"].startswith("aws-actions/configure-aws-credentials@")
+    assert credentials["with"]["role-to-assume"] == "arn:aws:iam::279114543810:role/gha-oidc-rc-release-build"
+    assert setup["uses"] == f"rapidsai/shared-actions/release-candidate-dependencies@{REUSE_ACTIONS_SHA}"
+    assert setup["with"] == {
+        "producer-repository": "rapidsai/docker",
+        "producer-sha": "${{ inputs.sha }}",
+        "candidate-train-sha256": "${{ inputs.candidate-train-sha256 }}",
+        "artifact-family": "container",
+        "candidate-unit-id": "container:rapids-docker",
+        "implementation-mode": "direct",
+        "train-inputs-only": "true",
+    }
+    # It installs nothing: no matrix row, no escrow, no Conda channel.
+    _, build_setup = step("build", "Prepare frozen candidate build inputs")
+    assert build_setup["uses"] == setup["uses"]
+    assert "train-inputs-only" not in build_setup["with"]
 
 
 @pytest.mark.parametrize("kind", KINDS)
@@ -1369,7 +1398,7 @@ def test_a_row_is_keyed_on_the_callers_identity_and_its_own_matrix_row():
     assert prepare["with"]["row-matrix"] == "${{ toJSON(matrix) }}"
 
 
-UPLOADS = tuple(f"Upload the {kind} image record for the index job" for kind in KINDS)
+UPLOADS = tuple(f"Upload the {kind} image record for the multiarch manifest job" for kind in KINDS)
 
 
 def test_a_hit_recovers_both_image_records_into_the_directory_the_uploads_read():

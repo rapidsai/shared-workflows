@@ -16,11 +16,17 @@ def _dependency_workflows():
     )
 
 
-def _dependency_steps(document):
+def _is_train_inputs_only(step):
+    """Setup for a job that installs nothing (docker's multiarch manifest job): it serves no escrow."""
+    return step.get("with", {}).get("train-inputs-only") == "true"
+
+
+def _dependency_steps(document, *, train_inputs_only=False):
     for job in document["jobs"].values():
         for step in job.get("steps", []):
             if str(step.get("uses", "")).startswith("rapidsai/shared-actions/release-candidate-dependencies@"):
-                yield step
+                if _is_train_inputs_only(step) == train_inputs_only:
+                    yield step
 
 
 def test_every_dependency_workflow_is_found():
@@ -49,6 +55,16 @@ def test_every_dependency_step_passes_the_escrow_inputs_unchanged(path):
             assert step["with"][name] == f"${{{{ inputs.{name} }}}}", f"{path.name}: {step.get('name')} {name}"
 
 
+def test_train_inputs_only_setup_serves_no_escrow_and_only_docker_uses_it():
+    found = {
+        path.name: list(_dependency_steps(yaml.safe_load(path.read_text()), train_inputs_only=True))
+        for path in _dependency_workflows()
+    }
+    assert {name for name, steps in found.items() if steps} == {"docker-images-build-release.yaml"}
+    for step in found["docker-images-build-release.yaml"]:
+        assert not set(step["with"]) & set(ESCROW_INPUTS), step.get("name")
+
+
 @pytest.mark.parametrize("family", ["conda-cpp-build", "conda-python-build", "wheels-build", "custom-job"])
 def test_dispatch_wrappers_forward_the_escrow_inputs_to_candidate_builds_only(family):
     document = yaml.safe_load((WORKFLOWS / f"{family}.yaml").read_text())
@@ -64,7 +80,11 @@ REPORT = "rapidsai/shared-actions/package-escrow-proxy/report@"
 def _dependency_jobs(document):
     for name, job in document["jobs"].items():
         steps = job.get("steps", [])
-        if any(str(step.get("uses", "")).startswith("rapidsai/shared-actions/release-candidate-dependencies@") for step in steps):
+        if any(
+            str(step.get("uses", "")).startswith("rapidsai/shared-actions/release-candidate-dependencies@")
+            and not _is_train_inputs_only(step)
+            for step in steps
+        ):
             yield name, steps
 
 
