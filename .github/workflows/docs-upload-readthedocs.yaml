@@ -1,0 +1,51 @@
+on:
+  workflow_call:
+    inputs:
+      artifact-name:
+        description: |
+          Name of the GitHub Actions artifact with the built HTML, one folder per docs
+          project (as staged by rapids-upload-docs on pull-request builds).
+        type: string
+        required: true
+      docs-project:
+        description: "Folder in the artifact to upload (normally the Read the Docs project slug, e.g. rmm)"
+        type: string
+        required: true
+    secrets:
+      readthedocs-token:
+        description: "Read the Docs project API token with only the 'Upload documentation' permission"
+        required: true
+
+permissions: {}
+
+jobs:
+  upload:
+    runs-on: ubuntu-slim
+    permissions: {}
+    steps:
+      # copy-pr-bot runs pr.yaml on a push to 'pull-request/<N>', so the upload action
+      # would infer a branch version. Pass the PR preview values explicitly.
+      - name: Get PR number
+        id: pr
+        env:
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          if [[ ! "${REF_NAME}" =~ ^pull-request/([0-9]+)$ ]]; then
+            echo "::error::Expected a copy-pr-bot ref 'pull-request/<N>', got '${REF_NAME}'"
+            exit 1
+          fi
+          echo "number=${BASH_REMATCH[1]}" >> "${GITHUB_OUTPUT}"
+      - name: Download docs artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ inputs.artifact-name }}
+          path: docs-preview
+      - name: Upload to Read the Docs
+        uses: readthedocs/upload-action@80f3c6547919b97858e61ffbe3a4990a25959f9a # v1
+        with:
+          token: ${{ secrets.readthedocs-token }}
+          html: docs-preview/${{ inputs.docs-project }}
+          version-type: external
+          version-name: ${{ steps.pr.outputs.number }}
+          commit: ${{ github.sha }}
