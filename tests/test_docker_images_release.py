@@ -175,6 +175,32 @@ def test_only_the_image_builds_wait_for_self_hosted_runners():
     assert job("build")["runs-on"].startswith("linux-")
 
 
+# Files only NVIDIA's self-hosted runner images carry. Release run 50226413380's manifest jobs failed on ubuntu-latest
+# at setup-buildx-action: "config file /etc/buildkit/buildkitd.toml not found".
+SELF_HOSTED_ONLY_PATHS = ("/etc/buildkit/",)
+
+
+def test_no_hosted_release_job_reads_a_self_hosted_runner_file():
+    hosted = []
+    for path in sorted((ROOT / ".github/workflows").glob("*.yaml")):
+        for name, body in (yaml.safe_load(path.read_text()).get("jobs") or {}).items():
+            if "ubuntu-" in str(body.get("runs-on", "")):
+                hosted.append(f"{path.name}:{name}")
+                text = yaml.safe_dump(body)
+                for marker in SELF_HOSTED_ONLY_PATHS:
+                    assert marker not in text, f"{path.name}:{name} reads {marker}"
+    assert "docker-images-build-release.yaml:multiarch-manifest" in hosted
+
+
+def test_the_manifest_job_uses_imagetools_without_a_buildkit_builder():
+    # imagetools inspect and create talk to the registry directly; the hosted image ships buildx, and no BuildKit
+    # builder (or its NVIDIA mirror config) is needed to assemble an index.
+    steps = job("multiarch-manifest")["steps"]
+    assert not any("setup-buildx-action" in str(step.get("uses", "")) for step in steps)
+    assert not any("docker context create" in str(step.get("run", "")) for step in steps)
+    assert "docker buildx imagetools create" in yaml.safe_dump(steps)
+
+
 def test_the_caller_must_supply_the_frozen_identity_and_no_input_has_a_default():
     inputs = document()[True]["workflow_call"]["inputs"]
     assert set(inputs) == {
