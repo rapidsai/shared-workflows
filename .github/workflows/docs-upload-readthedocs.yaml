@@ -1,0 +1,45 @@
+on:
+  workflow_call:
+    inputs:
+      artifact-name:
+        description: |
+          Name of the GitHub Actions artifact with the built HTML, one top-level folder per docs
+          project.
+        type: string
+        required: true
+      docs-project:
+        description: "Read the Docs project slug, also the folder in the artifact to upload (e.g. rmm)"
+        type: string
+        required: true
+    secrets:
+      readthedocs-token:
+        description: "Read the Docs project API token with only the 'Upload documentation' permission"
+        required: true
+
+permissions: {}
+
+jobs:
+  upload:
+    runs-on: ubuntu-slim
+    permissions:
+      pull-requests: read
+    steps:
+      - name: Get PR info
+        id: get-pr-info
+        uses: nv-gha-runners/get-pr-info@090577647b8ddc4e06e809e264f7881650ecdccf # main
+      - name: Download docs artifact
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ inputs.artifact-name }}
+          path: docs-preview
+      # copy-pr-bot runs pr.yaml on a push to 'pull-request/<N>', so the upload action
+      # would infer a branch version. Pass the PR preview values explicitly.
+      - name: Upload to Read the Docs
+        uses: readthedocs/upload-action@80f3c6547919b97858e61ffbe3a4990a25959f9a # v1
+        with:
+          token: ${{ secrets.readthedocs-token }}
+          project-slug: ${{ inputs.docs-project }}
+          html: docs-preview/${{ inputs.docs-project }}
+          version-type: external
+          version-name: ${{ fromJSON(steps.get-pr-info.outputs.pr-info).number }}
+          commit: ${{ github.sha }}
