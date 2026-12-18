@@ -274,6 +274,11 @@ def test_the_check_uses_the_gha_tools_the_candidate_builds_pin():
 
     ref = gha_tools(WORKFLOW)
     assert len(ref) == 40
+    # release-scripts' generator derives the train's gha-tools pin from this text: it reads the key lines that follow
+    # repository: rapidsai/gha-tools at the same indent, so a comment between them hides the ref.
+    lines = WORKFLOW.read_text().splitlines()
+    at = next(index for index, line in enumerate(lines) if line.strip() == "repository: rapidsai/gha-tools")
+    assert lines[at + 1].strip() == f"ref: {ref}"
     assert ref == gha_tools(ROOT / ".github/workflows/custom-job-candidate.yaml")
 
 

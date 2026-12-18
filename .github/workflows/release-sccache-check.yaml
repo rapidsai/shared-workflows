@@ -70,8 +70,9 @@ jobs:
         if: ${{ inputs.sccache == 'true' }}
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          # The candidate builds' gha-tools (custom-job-candidate.yaml pins the same commit). The release-scripts
+          # generator reads this pin, and expects ref: among the keys straight after repository:, with no comment.
           repository: rapidsai/gha-tools
-          # The candidate builds' gha-tools (custom-job-candidate.yaml pins the same commit).
           ref: 60fc0904a84964723543c531341285509c3cd5e9
           path: release-sccache-check-gha-tools
           persist-credentials: false
