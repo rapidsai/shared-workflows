@@ -72,10 +72,29 @@ portal_publish_deployment() {
     "${CENTRAL_PORTAL_URL}/api/v1/publisher/deployment/$1" 0 >/dev/null
 }
 
+# portal_purls_match EXPECTED_PURLS_JSON RESPONSE_JSON
+# Exit 0 when the Portal's purls name exactly the expected coordinates, 1 when
+# they differ, and 2 when the response carries no purls. Qualifiers such as
+# ?type=jar&classifier=sources are ignored because the Portal may report one
+# purl per published file; an exact duplicate purl still fails.
+portal_purls_match() {
+  local expected=$1 response=$2
+  jq -e --argjson expected "${expected}" '
+    if (.purls | type) != "array" or (.purls | length) == 0 then
+      error("missing purls")
+    else
+      (.purls | length) == (.purls | unique | length)
+      and ((.purls | map(sub("\\?.*$"; "")) | unique | sort) == $expected)
+    end' <<< "${response}" >/dev/null 2>&1 && return 0
+  jq -e '(.purls | type) == "array" and (.purls | length) > 0' \
+    <<< "${response}" >/dev/null 2>&1 || return 2
+  return 1
+}
+
 # Resume the same deployment after an uncertain publish response or a timeout.
 # Never upload another bundle merely because publication is still in progress.
 publish_deployment() {
-  local deployment_id=$1 response state elapsed=0 requested=false
+  local deployment_id=$1 response state elapsed=0 requested=false match
   local expected_purls
   expected_purls=$(jq -c '[.[] | "pkg:maven/\(.groupId)/\(.artifactId)@\(.version)"] | sort' <<< "${EXPECTED_COORDINATES}")
   echo "Publishing deployment ${deployment_id}"
@@ -83,13 +102,21 @@ publish_deployment() {
     response=$(portal_get_status "${deployment_id}")
     state=$(jq -r '.deploymentState // "UNKNOWN"' <<< "${response}")
     echo "  [${elapsed}s] state=${state}"
+    match=0
     case "${state}" in
       VALIDATED|PUBLISHING|PUBLISHED)
-        jq -e --argjson expected "${expected_purls}" \
-          '(.purls | sort) == $expected' <<< "${response}" >/dev/null \
-          || fatal "Portal deployment does not match the complete release coordinate set"
+        portal_purls_match "${expected_purls}" "${response}" || match=$?
         ;;
     esac
+    # VALIDATED gates publication, so it requires a complete, matching set.
+    # After publication is requested the Portal may report purls differently
+    # or omit them; only a present, mismatching set is fatal there.
+    if (( match == 1 )) || { (( match == 2 )) && [[ ${state} == VALIDATED ]]; }; then
+      echo "Expected purls: ${expected_purls}" >&2
+      echo "Portal status response:" >&2
+      jq . <<< "${response}" >&2 || printf '%s\n' "${response}" >&2
+      fatal "Portal deployment does not match the complete release coordinate set (state ${state})"
+    fi
     case "${state}" in
       VALIDATED)
         if [[ ${requested} == false ]]; then
@@ -101,6 +128,9 @@ publish_deployment() {
         fi
         ;;
       PUBLISHED)
+        if (( match == 2 )); then
+          echo "Warning: Portal reported PUBLISHED without purls; coordinate set not re-verified" >&2
+        fi
         if [[ -n ${GITHUB_OUTPUT:-} ]]; then
           echo "DEPLOYMENT_STATE=PUBLISHED" >> "${GITHUB_OUTPUT}"
         fi

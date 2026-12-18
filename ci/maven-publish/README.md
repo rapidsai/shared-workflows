@@ -49,8 +49,10 @@ Snapshot publishing deploys each coordinate with its declared packaging.
 
 The release uploads one `USER_MANAGED` ZIP using the direct Portal API. Before
 requesting publication it verifies that the Portal's complete package-URL set
-matches the manifest, independent of ordering. Missing, extra, and duplicate
-packages fail verification. Recovery receipts bind the deployment to the full
+matches the manifest, independent of ordering and of purl qualifiers such as
+`?type=jar`. Missing, extra, and duplicate packages fail verification. Once
+publication is requested the Portal may omit purls; that is not a failure, but a
+reported set that differs from the manifest is, and the response is logged. Recovery receipts bind the deployment to the full
 coordinate set; a rerun resumes that deployment without uploading again. The
 `deployment-state: PUBLISHED` output covers the entire set. Tagged runs also
 require the build source SHA to match the tagged commit, including on recovery.
@@ -87,8 +89,8 @@ remain the ones being published.
 | --- | --- |
 | `PENDING` / `VALIDATING` | Wait for validation. |
 | `VALIDATED` | Verify the complete coordinate set, then request publication. |
-| `PUBLISHING` | Verify the complete coordinate set and wait, without requesting publication again. |
-| `PUBLISHED` | Verify the complete coordinate set and succeed. |
+| `PUBLISHING` | Wait, without requesting publication again. Fail only if the Portal reports a different coordinate set. |
+| `PUBLISHED` | Succeed. Fail only if the Portal reports a different coordinate set. |
 | `FAILED` / `VALIDATION_FAILED` | Fail with Sonatype's details; do not create a replacement deployment. Investigate the failure before retrying. |
 
 Each attempt polls for up to 30 minutes. A timeout or uncertain publication
