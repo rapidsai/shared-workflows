@@ -219,18 +219,26 @@ def yaml_load(text):
     return yaml.safe_load(text)
 
 
-def test_the_workflow_checks_each_architecture_in_the_trains_wheel_image():
+def test_the_workflow_checks_each_architecture_on_the_runner_host_without_an_image():
+    # The check used to run in the train's ci-wheel image, so it waited for ci-imgs to build and spent most of its
+    # time pulling that image (1.7 of 2.2 minutes in release run 50226413380) for a three-second compile. It needs
+    # only gcc, jq and the sccache and gha-tools the builds use, so it runs on the runner itself.
     workflow = load(WORKFLOW)
+    assert set(workflow[True]["workflow_call"]["inputs"]) == {"candidate-matrix", "sccache", "node_type"}
     job = workflow["jobs"]["check"]
+    assert "container" not in job
     assert job["runs-on"] == "linux-${{ matrix.ARCH }}-${{ inputs.node_type }}"
     assert job["strategy"] == {"fail-fast": False, "matrix": "${{ fromJSON(inputs.candidate-matrix) }}"}
-    assert job["container"]["image"] == "${{ fromJSON(inputs.candidate-image-map)[matrix.candidate_image_key] }}"
-    assert job["container"]["env"]["RAPIDS_RELEASE_CANDIDATE_SCCACHE"] == "${{ inputs.sccache }}"
-    assert job["permissions"] == {"contents": "read", "id-token": "write", "packages": "read"}
+    assert job["env"] == {"RAPIDS_RELEASE_CANDIDATE": True, "RAPIDS_RELEASE_CANDIDATE_SCCACHE": "${{ inputs.sccache }}"}
+    # No image to pull, so no packages: read.
+    assert job["permissions"] == {"contents": "read", "id-token": "write"}
     steps = job["steps"]
     names = [step.get("name") for step in steps]
-    image = steps[names.index("Require the train's verified wheel image")]
-    assert image["env"]["FAMILY"] == "ci-wheel"
+    assert names[0] == "Require the train's sccache policy"
+    tools = steps[names.index("Require the runner's tools")]
+    assert tools["if"] == "${{ inputs.sccache == 'true' }}"
+    for tool in ("gcc", "jq", "curl", "tar", "sha256sum"):
+        assert tool in tools["run"]
     credentials = steps[names.index("Configure release-build credentials")]
     assert credentials["with"]["role-to-assume"] == "arn:aws:iam::279114543810:role/gha-oidc-rc-release-build"
     assert credentials["if"] == "${{ inputs.sccache == 'true' }}"
@@ -241,7 +249,146 @@ def test_the_workflow_checks_each_architecture_in_the_trains_wheel_image():
     assert setup["uses"].startswith("rapidsai/shared-actions/setup-sccache-dist@")
     assert setup["with"]["max-retries"] == 2
     assert setup["with"]["request-timeout"] == 300
+    # Tools first, then everything that uses them, then the check.
+    order = [
+        "Require the runner's tools",
+        "Install the train's gha-tools",
+        "Put the train's gha-tools on PATH",
+        "Configure release-build credentials",
+        "Setup sccache-dist",
+        "Write and read back the shared compiler cache",
+    ]
+    assert [name for name in names if name in order] == order
     assert job["timeout-minutes"] <= 30
+
+
+def test_the_check_uses_the_gha_tools_the_candidate_builds_pin():
+    def gha_tools(path):
+        for body in load(path)["jobs"].values():
+            for step in body.get("steps", []):
+                if (step.get("with") or {}).get("repository") == "rapidsai/gha-tools":
+                    assert step["uses"].startswith("actions/checkout@")
+                    assert step["with"]["persist-credentials"] is False
+                    return step["with"]["ref"]
+        raise AssertionError(f"{path.name} checks out no gha-tools")
+
+    ref = gha_tools(WORKFLOW)
+    assert len(ref) == 40
+    assert ref == gha_tools(ROOT / ".github/workflows/custom-job-candidate.yaml")
+
+
+# The sccache the train's ci-imgs installs (versions.yaml SCCACHE_VER at ci-imgs 592d7fd), with the SHA-256 of each
+# release asset as rapidsai/sccache publishes it and as computed from the downloaded bytes (2026-12-18).
+SCCACHE_VERSION = "0.18.0-rapids.14"
+SCCACHE_SHA256 = {
+    "x86_64": "448b4482dff43e358e9df5030c1529c61fc4b8be0ef6f7aa2103aa73735009d5",
+    "aarch64": "598b103479a94a3c551e5a6094c4f69a365d628dc832346e4fbaea6de1596130",
+}
+INSTALL = ROOT / ".github/actions/check-release-sccache/install-sccache.sh"
+PINS = ROOT / ".github/actions/check-release-sccache/sccache.sha256"
+
+
+def test_the_action_installs_sccache_before_it_checks():
+    steps = load(ACTION)["runs"]["steps"]
+    assert [step["name"] for step in steps] == ["Install the release images' sccache", "Write and read back one compile"]
+    assert steps[0]["run"] == 'bash "${ACTION_PATH}/install-sccache.sh"'
+    assert steps[0]["if"] == "env.RAPIDS_RELEASE_CANDIDATE_SCCACHE == 'true'"
+    assert steps[0]["env"]["SCCACHE_INSTALL_DIR"] == "${{ runner.temp }}/release-sccache-check-bin"
+
+
+def test_the_pinned_sccache_is_the_release_images_version():
+    lines = PINS.read_text().splitlines()
+    assert lines == [
+        f"{SCCACHE_SHA256[arch]}  sccache-{arch}-unknown-linux-musl.tar.gz" for arch in sorted(SCCACHE_SHA256)
+    ]
+
+
+def _sccache_archive(tmp_path, arch, version_line):
+    import tarfile
+
+    member = tmp_path / "member"
+    member.mkdir(exist_ok=True)
+    (member / "sccache").write_text(f"#!/usr/bin/env bash\necho '{version_line}'\n")
+    (member / "sccache").chmod(0o755)
+    archive = tmp_path / f"sccache-{arch}-unknown-linux-musl.tar.gz"
+    with tarfile.open(archive, "w:gz") as tar:
+        tar.add(member / "sccache", arcname=f"sccache-v{SCCACHE_VERSION}-{arch}-unknown-linux-musl/sccache")
+    return archive
+
+
+@pytest.fixture
+def install(tmp_path):
+    """Run a copy of install-sccache.sh whose pins file names the fixture archive, with curl and uname faked."""
+    import hashlib
+
+    action = tmp_path / "action"
+    action.mkdir()
+    (action / "install-sccache.sh").write_text(INSTALL.read_text())
+    fakes = tmp_path / "fakes"
+    fakes.mkdir()
+    (fakes / "uname").write_text('#!/usr/bin/env bash\n[[ "$1" == -m ]] && echo "${FAKE_ARCH}"\n')
+    # curl -fsSL --retry N -o <file> <url>: copy the archive the URL names from the fixture directory.
+    (fakes / "curl").write_text(
+        '#!/usr/bin/env bash\nout=""; url=""\nwhile (($#)); do case "$1" in -o) out="$2"; shift 2;; -*) shift;; '
+        '*) url="$1"; shift;; esac; done\necho "$url" >> "${FAKE_CURL_LOG}"\n'
+        'cp "${FAKE_ARCHIVES}/$(basename "$url")" "$out"\n'
+    )
+    for fake in ("uname", "curl"):
+        (fakes / fake).chmod(0o755)
+    archives = tmp_path / "archives"
+    archives.mkdir()
+
+    def run(arch="x86_64", version_line=f"sccache {SCCACHE_VERSION}", pin=None):
+        archive = _sccache_archive(archives, arch, version_line) if arch in ("x86_64", "aarch64") else None
+        digest = pin or (hashlib.sha256(archive.read_bytes()).hexdigest() if archive else "0" * 64)
+        name = archive.name if archive else "sccache-x86_64-unknown-linux-musl.tar.gz"
+        (action / "sccache.sha256").write_text(f"{digest}  {name}\n")
+        target = tmp_path / "bin"
+        github_path = tmp_path / "github-path"
+        github_path.write_text("")
+        environment = {
+            "PATH": f"{fakes}:{os.environ['PATH']}",
+            "HOME": str(tmp_path),
+            "FAKE_ARCH": arch,
+            "FAKE_ARCHIVES": str(archives),
+            "FAKE_CURL_LOG": str(tmp_path / "curl.log"),
+            "SCCACHE_INSTALL_DIR": str(target),
+            "GITHUB_PATH": str(github_path),
+            "RUNNER_TEMP": str(tmp_path),
+        }
+        result = subprocess.run(
+            ["bash", str(action / "install-sccache.sh")], env=environment, capture_output=True, text=True
+        )
+        return result, target, github_path.read_text()
+
+    return run
+
+
+def test_the_pinned_sccache_installs_and_goes_on_path(install, tmp_path):
+    result, target, github_path = install()
+    assert result.returncode == 0, result.stderr
+    assert (target / "sccache").exists()
+    assert github_path == f"{target}\n"
+    assert (tmp_path / "curl.log").read_text().strip() == (
+        f"https://github.com/rapidsai/sccache/releases/download/v{SCCACHE_VERSION}/"
+        "sccache-x86_64-unknown-linux-musl.tar.gz"
+    )
+
+
+@pytest.mark.parametrize(
+    ("changes", "message"),
+    [
+        ({"pin": "1" * 64}, "does not match its pinned SHA-256"),
+        ({"version_line": "sccache 0.18.0-rapids.16"}, "reports 'sccache 0.18.0-rapids.16'"),
+        ({"arch": "riscv64"}, "no pinned sccache for riscv64"),
+    ],
+)
+def test_an_unpinned_or_altered_sccache_is_refused_and_not_installed(install, changes, message):
+    result, target, github_path = install(**changes)
+    assert result.returncode != 0
+    assert message in result.stderr
+    assert not (target / "sccache").exists()
+    assert github_path == ""
 
 
 def test_the_workflow_uses_the_same_setup_action_commit_as_the_wheel_release_build():
@@ -252,8 +399,10 @@ def test_the_workflow_uses_the_same_setup_action_commit_as_the_wheel_release_bui
     assert setup(WORKFLOW, "check") == setup(ROOT / ".github/workflows/wheels-build-release.yaml", "build")
 
 
-def test_the_action_runs_the_checked_in_script_in_a_login_shell():
+def test_the_action_runs_the_checked_in_script_in_a_plain_shell():
+    # A login shell enabled the ci-wheel image's compiler toolset; on the runner host it would only read the host's
+    # profiles, which may reorder PATH ahead of the train's sccache and gha-tools.
     action = load(ACTION)
-    (step,) = action["runs"]["steps"]
-    assert step["run"] == 'bash -l "${ACTION_PATH}/check.sh"'
+    step = next(step for step in action["runs"]["steps"] if step["name"] == "Write and read back one compile")
+    assert step["run"] == 'bash "${ACTION_PATH}/check.sh"'
     assert step["env"]["ACTION_PATH"] == "${{ github.action_path }}"

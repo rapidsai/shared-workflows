@@ -1,6 +1,8 @@
 # Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # The release file's early sccache check: before any release build starts, prove on each architecture that a
 # compile is built by sccache-dist, written to the shared cache with the release-build role, and read back.
+# It runs on the runner host, not in the train's ci-wheel image: it needs only gcc, jq, the release images' sccache
+# and the train's gha-tools, so it does not wait for ci-imgs or pull a CUDA image for one small compile.
 # Release run 46293193320 compiled every project while every cache write failed, and nothing reported it.
 name: Check the release compiler cache
 
@@ -9,14 +11,8 @@ on:
     inputs:
       candidate-matrix:
         description: >-
-          {"include": [...]} with one row per architecture: ARCH and the candidate_image_key of a ci-wheel image
-          this release builds in, written into the release file by its generator.
-        required: true
-        type: string
-      candidate-image-map:
-        description: >-
-          JSON map from candidate_image_key to its train's verified CI image,
-          ghcr.io/rapidsai/release-candidates/ci-wheel@sha256:<digest>.
+          {"include": [...]} with one row per architecture the release builds run on: {"ARCH": "amd64"}, written into
+          the release file by its generator.
         required: true
         type: string
       sccache:
@@ -46,26 +42,10 @@ jobs:
     permissions:
       contents: read
       id-token: write
-      packages: read
-    container:
-      # ci-wheel, not ci-conda: ci-conda removes its system compilers, and conda builds get theirs from conda-forge.
-      image: ${{ fromJSON(inputs.candidate-image-map)[matrix.candidate_image_key] }} # zizmor: ignore[unpinned-images] - the first step requires a digest
-      credentials:
-        username: ${{ github.actor }}
-        password: ${{ github.token }}
-      env:
-        RAPIDS_RELEASE_CANDIDATE: true
-        RAPIDS_RELEASE_CANDIDATE_SCCACHE: ${{ inputs.sccache }}
+    env:
+      RAPIDS_RELEASE_CANDIDATE: true
+      RAPIDS_RELEASE_CANDIDATE_SCCACHE: ${{ inputs.sccache }}
     steps:
-      - name: Require the train's verified wheel image
-        env:
-          IMAGE: ${{ fromJSON(inputs.candidate-image-map)[matrix.candidate_image_key] }}
-          FAMILY: ci-wheel
-        run: |
-          if [[ ! "${IMAGE}" =~ ^ghcr\.io/rapidsai/release-candidates/${FAMILY}@sha256:[0-9a-f]{64}$ ]]; then
-            echo "the sccache check runs only in its train's ${FAMILY} image (got '${IMAGE}')" >&2
-            exit 1
-          fi
       - name: Require the train's sccache policy
         env:
           SCCACHE_POLICY: ${{ inputs.sccache }}
@@ -74,6 +54,30 @@ jobs:
             echo "sccache must be true or false, not '${SCCACHE_POLICY}'" >&2
             exit 1
           fi
+      - name: Require the runner's tools
+        if: ${{ inputs.sccache == 'true' }}
+        run: |
+          missing=()
+          for tool in gcc jq curl tar sha256sum install od; do
+            command -v "${tool}" > /dev/null || missing+=("${tool}")
+          done
+          if (( ${#missing[@]} )); then
+            echo "the sccache check runs on the runner host, which lacks: ${missing[*]}" >&2
+            exit 1
+          fi
+          gcc --version | head -n 1
+      - name: Install the train's gha-tools
+        if: ${{ inputs.sccache == 'true' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: rapidsai/gha-tools
+          # The candidate builds' gha-tools (custom-job-candidate.yaml pins the same commit).
+          ref: 60fc0904a84964723543c531341285509c3cd5e9
+          path: release-sccache-check-gha-tools
+          persist-credentials: false
+      - name: Put the train's gha-tools on PATH
+        if: ${{ inputs.sccache == 'true' }}
+        run: echo "${GITHUB_WORKSPACE}/release-sccache-check-gha-tools/tools" >> "${GITHUB_PATH}"
       - name: Configure release-build credentials
         if: ${{ inputs.sccache == 'true' }}
         uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0

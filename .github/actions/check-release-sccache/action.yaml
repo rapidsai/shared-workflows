@@ -6,9 +6,18 @@ description: >-
 runs:
   using: composite
   steps:
+    - name: Install the release images' sccache
+      # check.sh passes without compiling when the train's builds do not use sccache.
+      if: env.RAPIDS_RELEASE_CANDIDATE_SCCACHE == 'true'
+      shell: bash
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+        SCCACHE_INSTALL_DIR: ${{ runner.temp }}/release-sccache-check-bin
+      run: bash "${ACTION_PATH}/install-sccache.sh"
     - name: Write and read back one compile
       shell: bash
       env:
         ACTION_PATH: ${{ github.action_path }}
-      # A login shell, as release builds use, so the image's compiler toolset is enabled.
-      run: bash -l "${ACTION_PATH}/check.sh"
+      # A plain shell: a login shell enabled the ci-wheel image's compiler toolset, and on the runner host it would
+      # only read the host's profiles, which may put other tools ahead of the train's sccache and gha-tools on PATH.
+      run: bash "${ACTION_PATH}/check.sh"
