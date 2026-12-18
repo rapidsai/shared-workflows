@@ -12,6 +12,15 @@ import yaml
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOWS = ROOT / ".github/workflows"
 FAMILIES = ("conda-cpp-build", "conda-python-build", "wheels-build", "maven-build")
+RUNNER_CHECK = "Require the runner this row asked for"
+
+
+def gated_steps(build):
+    """The build job's steps after the runner check, which may come first and checks only where the row runs."""
+    steps = build["steps"]
+    names = [step.get("name") for step in steps]
+    assert RUNNER_CHECK not in names[1:], "the runner check, when present, is the first step"
+    return steps[1:] if names[0] == RUNNER_CHECK else steps
 
 
 def test_the_entrypoints_are_no_longer_generated():
@@ -36,14 +45,14 @@ def test_entrypoint_is_one_build_job_over_an_input_matrix(family):
     assert inputs["candidate-image-map"]["required"] is True
     assert inputs["candidate-row-identity"]["required"] is True
     # The image check runs first, then the policy and its gate, before anything is checked out.
-    names = [step.get("name") or step.get("uses") for step in build["steps"]]
+    names = [step.get("name") or step.get("uses") for step in gated_steps(build)]
     assert names[:3] == [
         "Require the train's verified candidate image",
         "Evaluate the build policy for this release build",
         "Require a release-build candidate without image preflight",
     ]
     # Then the source is checked out, inline or as the first step of the shared prepare action.
-    checkout = build["steps"][3]["uses"]
+    checkout = gated_steps(build)[3]["uses"]
     if checkout.startswith("$/.github/actions/"):
         action = yaml.safe_load((ROOT / checkout.removeprefix("$/") / "action.yaml").read_text())
         checkout = action["runs"]["steps"][0]["uses"]
@@ -59,7 +68,7 @@ REPOSITORY = "rapidsai/cudf"
 
 
 def run_gate(family, run_candidate, image_preflight, role, train=TRAIN, producer_id=PRODUCER_ID, repository=REPOSITORY):
-    step = yaml.safe_load((WORKFLOWS / f"{family}-release.yaml").read_text())["jobs"]["build"]["steps"][2]
+    step = gated_steps(yaml.safe_load((WORKFLOWS / f"{family}-release.yaml").read_text())["jobs"]["build"])[2]
     env = {
         **os.environ,
         "RUN_CANDIDATE": run_candidate,
@@ -96,7 +105,7 @@ def test_gate_requires_the_callers_train_digest(family):
 def test_gate_requires_a_named_producer(family):
     # Every later step names the producer by repo and its ID alone, so the gate refuses a blank or malformed one
     # rather than let a step fall back to release-tracking, the repository the job runs in.
-    step = yaml.safe_load((WORKFLOWS / f"{family}-release.yaml").read_text())["jobs"]["build"]["steps"][2]
+    step = gated_steps(yaml.safe_load((WORKFLOWS / f"{family}-release.yaml").read_text())["jobs"]["build"])[2]
     assert step["env"]["PRODUCER_REPOSITORY_ID"] == "${{ inputs.candidate-producer-repository-id }}"
     assert step["env"]["REPOSITORY"] == "${{ inputs.repo }}"
     for refused in ("", "0", "012", "-1", "1e3", "90506918 ", "abc"):
@@ -121,7 +130,7 @@ def test_the_gating_inputs_are_required(family):
 def test_every_row_assumes_only_the_release_build_role(family):
     text = (WORKFLOWS / f"{family}-release.yaml").read_text()
     assert "gha-oidc-rc-producer" not in text
-    steps = yaml.safe_load(text)["jobs"]["build"]["steps"]
+    steps = gated_steps(yaml.safe_load(text)["jobs"]["build"])
     roles = [step["with"]["role-to-assume"] for step in steps if "/configure-aws-credentials@" in step.get("uses", "")]
     assert roles
     assert set(roles) == {"arn:aws:iam::279114543810:role/gha-oidc-rc-release-build"}
@@ -142,7 +151,7 @@ def test_release_builds_never_resolve_a_train_of_their_own(family):
     text = (WORKFLOWS / f"{family}-release.yaml").read_text()
     assert "steps.candidate-context.outputs.train-sha256" not in text
     assert "inputs.candidate-train-sha256 ||" not in text
-    step = yaml.safe_load(text)["jobs"]["build"]["steps"][2]
+    step = gated_steps(yaml.safe_load(text)["jobs"]["build"])[2]
     assert step["env"]["TRAIN_SHA256"] == "${{ inputs.candidate-train-sha256 }}"
     assert "${{" not in step["run"]
 
@@ -178,7 +187,7 @@ def test_every_release_build_runs_in_its_trains_image_from_private_ghcr(family):
 
 
 def run_image_check(family, image):
-    step = yaml.safe_load((WORKFLOWS / f"{family}-release.yaml").read_text())["jobs"]["build"]["steps"][0]
+    step = gated_steps(yaml.safe_load((WORKFLOWS / f"{family}-release.yaml").read_text())["jobs"]["build"])[0]
     assert step["env"]["IMAGE"] == IMAGE_EXPRESSION
     env = {
         **os.environ,
@@ -213,7 +222,7 @@ def test_the_image_check_admits_only_a_digest_pinned_candidate_of_the_right_fami
 @pytest.mark.parametrize("family", FAMILIES)
 def test_the_image_check_tells_dependency_setup_which_image_the_row_runs_in(family, tmp_path):
     # The row's reuse key covers its exact image; setup reads it from RELEASE_CANDIDATE_RUNTIME_IMAGE.
-    step = yaml.safe_load((WORKFLOWS / f"{family}-release.yaml").read_text())["jobs"]["build"]["steps"][0]
+    step = gated_steps(yaml.safe_load((WORKFLOWS / f"{family}-release.yaml").read_text())["jobs"]["build"])[0]
     image = f"ghcr.io/rapidsai/release-candidates/{FAMILY_IMAGES[family]}@{DIGEST}"
     env_file = tmp_path / "github-env"
     env = {**os.environ, **step_environment(family, step), "IMAGE": image, "GITHUB_ENV": str(env_file)}
@@ -226,7 +235,7 @@ def test_the_image_check_tells_dependency_setup_which_image_the_row_runs_in(fami
 
 
 def test_a_maven_row_runs_only_in_a_ci_conda_or_ci_wheel_image():
-    step = yaml.safe_load((WORKFLOWS / "maven-build-release.yaml").read_text())["jobs"]["build"]["steps"][0]
+    step = gated_steps(yaml.safe_load((WORKFLOWS / "maven-build-release.yaml").read_text())["jobs"]["build"])[0]
     assert step["env"]["FAMILY"] == FAMILY_INPUT
     env = {**os.environ, **step["env"], "FAMILY": "ci-imgs", "IMAGE": f"ghcr.io/rapidsai/release-candidates/ci-imgs@{DIGEST}"}
     result = subprocess.run(  # nosec B603 - checked-in step, test-controlled environment
@@ -242,7 +251,7 @@ SETUP = "Prepare candidate dependencies and build policy"
 
 @pytest.mark.parametrize("family", FAMILIES)
 def test_a_row_tries_reuse_right_after_dependency_setup_and_then_skips_its_build(family):
-    steps = yaml.safe_load((WORKFLOWS / f"{family}-release.yaml").read_text())["jobs"]["build"]["steps"]
+    steps = gated_steps(yaml.safe_load((WORKFLOWS / f"{family}-release.yaml").read_text())["jobs"]["build"])
     names = [step.get("name") or step.get("uses") for step in steps]
     setup = names.index(SETUP)
     reuse = steps[setup + 1]
@@ -270,7 +279,7 @@ def test_dependency_setup_names_the_build_each_row_runs(family):
     # (release run 45540771695 gave kvikio's C++ and Python rows one key). The build is the entrypoint and the
     # release file's static with: values, which the generator passes as candidate-row-identity: toJSON(inputs) also
     # carried run- and train-bound values (release runs 45664183656 and 45690532489), and the reuse plan can't see it.
-    steps = yaml.safe_load((WORKFLOWS / f"{family}-release.yaml").read_text())["jobs"]["build"]["steps"]
+    steps = gated_steps(yaml.safe_load((WORKFLOWS / f"{family}-release.yaml").read_text())["jobs"]["build"])
     setups = [step for step in steps if "/release-candidate-dependencies@" in step.get("uses", "")]
     assert setups
     for step in setups:

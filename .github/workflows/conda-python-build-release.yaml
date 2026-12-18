@@ -74,7 +74,9 @@ on:
           Suffix, without leading '-', indicating the type of machine to run jobs on (e.g., 'cpu4' or 'gpu-l4-latest-1').
           Runner labels are of the form '{operating_system}-{arch}-{node_type}'.
           See https://github.com/nv-gha-runners/enterprise-runner-configuration/blob/main/docs/runner-groups.md for a list
-          of valid values.
+          of valid values. 'github-hosted' runs each row on a standard GitHub-hosted runner instead (ubuntu-24.04 for
+          amd64, ubuntu-24.04-arm for arm64), which starts sooner than a self-hosted one but has fewer cores and no
+          NVIDIA proxy caches.
         type: string
         default: "cpu8"
       script:
@@ -231,7 +233,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(inputs.candidate-matrix) }}
-    runs-on: "linux-${{ matrix.ARCH }}-${{ inputs.node_type }}"
+    # An ARCH with no hosted runner gets a label no runner has; the first step also refuses it on any runner.
+    runs-on: "${{ inputs.node_type == 'github-hosted' && (matrix.ARCH == 'amd64' && 'ubuntu-24.04' || matrix.ARCH == 'arm64' && 'ubuntu-24.04-arm' || format('no-github-hosted-runner-for-{0}', matrix.ARCH)) || format('linux-{0}-{1}', matrix.ARCH, inputs.node_type) }}"
     env:
       RAPIDS_ARTIFACTS_DIR: ${{ github.workspace }}/artifacts
     container:
@@ -246,6 +249,26 @@ jobs:
         RAPIDS_RELEASE_CANDIDATE: true
         RAPIDS_DATETIME_STRING: ${{ inputs.build-datetime }}
     steps:
+      - name: Require the runner this row asked for
+        env:
+          NODE_TYPE: ${{ inputs.node_type }}
+          ROW_ARCH: ${{ matrix.ARCH }}
+          ACTUAL_ENVIRONMENT: ${{ runner.environment }}
+          ACTUAL_ARCH: ${{ runner.arch }}
+        run: |
+          case "${ROW_ARCH}" in
+            amd64) expected_arch=X64 ;;
+            arm64) expected_arch=ARM64 ;;
+            *) echo "this row's ARCH '${ROW_ARCH}' is not amd64 or arm64" >&2; exit 1 ;;
+          esac
+          expected_environment=self-hosted
+          if [[ "${NODE_TYPE}" == github-hosted ]]; then
+            expected_environment=github-hosted
+          fi
+          if [[ "${ACTUAL_ENVIRONMENT}" != "${expected_environment}" || "${ACTUAL_ARCH}" != "${expected_arch}" ]]; then
+            echo "node_type '${NODE_TYPE}' and ARCH '${ROW_ARCH}' need a ${expected_environment} ${expected_arch} runner, but this is a ${ACTUAL_ENVIRONMENT} ${ACTUAL_ARCH} runner" >&2
+            exit 1
+          fi
       - name: Require the train's verified candidate image
         env:
           IMAGE: ${{ fromJSON(inputs.candidate-image-map)[matrix.candidate_image_key] }}
@@ -323,7 +346,10 @@ jobs:
             echo "RAPIDS_REF_NAME=${RAPIDS_REF_NAME}"
             echo "RAPIDS_NIGHTLY_DATE=${RAPIDS_NIGHTLY_DATE}"
           } >> "${GITHUB_ENV}"
+      # The proxy caches resolve only inside NVIDIA's runner network; on a GitHub-hosted runner the action would point
+      # apt, conda and pip at hosts that do not resolve.
       - name: Setup proxy cache
+        if: runner.environment == 'self-hosted'
         uses: nv-gha-runners/setup-proxy-cache@eadc57871cde0c92a223d0f486ab669a2360f978
         continue-on-error: true
         with:
