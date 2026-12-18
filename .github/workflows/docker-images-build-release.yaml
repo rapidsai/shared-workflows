@@ -86,7 +86,9 @@ defaults:
 jobs:
   plan:
     name: plan
-    runs-on: linux-amd64-cpu4
+    # GitHub-hosted: this job and multiarch-manifest run for seconds, so a self-hosted runner's queue and start-up were
+    # most of their time. The builds stay self-hosted for cores and disk.
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: read
@@ -486,7 +488,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.plan.outputs.index-matrix) }}
-    runs-on: linux-amd64-cpu4
+    runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
       contents: read

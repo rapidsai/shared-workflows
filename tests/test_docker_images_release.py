@@ -167,6 +167,14 @@ def test_build_rows_run_natively_per_architecture_over_the_callers_matrix():
     assert build["runs-on"] == "linux-${{ matrix.ARCH }}-cpu4"
 
 
+def test_only_the_image_builds_wait_for_self_hosted_runners():
+    # plan and multiarch-manifest run for seconds, so most of their time on a self-hosted runner was its queue and
+    # start-up. The builds stay self-hosted: a private repository's GitHub-hosted runner has 2 CPUs and 14 GB of disk.
+    assert job("plan")["runs-on"] == "ubuntu-latest"
+    assert job("multiarch-manifest")["runs-on"] == "ubuntu-latest"
+    assert job("build")["runs-on"].startswith("linux-")
+
+
 def test_the_caller_must_supply_the_frozen_identity_and_no_input_has_a_default():
     inputs = document()[True]["workflow_call"]["inputs"]
     assert set(inputs) == {
