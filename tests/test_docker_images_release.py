@@ -1101,9 +1101,36 @@ def test_an_unsupported_architecture_is_refused(tmp_path):
 
 def test_the_installer_pins_micromamba_by_checksum_and_rattler_index_by_version():
     text = (HELPERS / "install-rattler-index.sh").read_text()
+    # conda-forge's micromamba-2.10.0-0.tar.bz2 for linux-64 and linux-aarch64 (repodata sha256) ...
+    assert "9a97976244929bbae28fb1fae504e74a3e7e6d1932870e3a03321f01b7fbd07b" in text
+    assert "890bc4906e6ab17f1b393f0da21547f75e000078e573a156316ec925b92a4a4c" in text
+    # ... and the bin/micromamba each one holds.
     assert "701f39c06f8e6a670a0e186c8479b9e5c0502a2f0cda6cef65d83bdd2875e8bd" in text
     assert "3bb56786e21b9b24024f599fe9185b4a59dc3f9f59937a42311ee583adbbb23c" in text
     assert "rattler-index=0.34.12" in text and "--override-channels" in text
+
+
+@pytest.mark.parametrize(("machine", "subdir"), [("x86_64", "linux-64"), ("aarch64", "linux-aarch64")])
+def test_micromamba_comes_from_its_immutable_conda_forge_package_not_a_github_release_asset(tmp_path, machine, subdir):
+    # mamba-org/micromamba-releases rewrote the 2.10.0-0 assets in place on 2026-12-18, so a release asset is not a
+    # fixed input; a conda-forge package file is never replaced.
+    urls = tmp_path / "urls"
+    bin_dir = fake(
+        tmp_path,
+        "curl",
+        f'out=""; for a in "$@"; do [[ $a == http* ]] && echo "$a" >> "{urls}"; done; '
+        'while [[ $# -gt 0 ]]; do [[ $1 == --output ]] && out=$2; shift; done; echo tampered > "$out"',
+    )
+    fake(tmp_path, "uname", f"echo {machine}")
+    github_path = tmp_path / "github-path"
+    env = {"PATH": f"{bin_dir}:{os.environ['PATH']}", "RUNNER_TEMP": str(tmp_path), "GITHUB_PATH": str(github_path)}
+
+    result = run_script(HELPERS / "install-rattler-index.sh", tmp_path, env)
+
+    assert result.returncode != 0
+    assert urls.read_text().split() == [f"https://conda.anaconda.org/conda-forge/{subdir}/micromamba-2.10.0-0.tar.bz2"]
+    assert "github.com/mamba-org" not in (HELPERS / "install-rattler-index.sh").read_text()
+    assert not github_path.exists()
 
 
 # ------------------------------------------------------------------------------------------ the helper module
