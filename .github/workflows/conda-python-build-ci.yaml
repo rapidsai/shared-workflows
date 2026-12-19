@@ -220,7 +220,7 @@ jobs:
         run: gh auth setup-git --hostname github.com
       - name: Setup caller cache
         if: ${{ needs.policy.outputs.caller-cache == 'true' }}
-        uses: rapidsai/shared-actions/setup-caller-cache@9a9dc077d5c656b064e2865b34260970d666a6a7
+        uses: rapidsai/shared-actions/setup-caller-cache@b66e0650d4ddd6d2629634f292106812bfaf9e61
         with:
           cache-paths: ${{ inputs.cache-paths }}
           cache-key-prefix: ${{ inputs.cache-key-prefix }}
@@ -252,7 +252,7 @@ jobs:
 
       - name: Setup sccache-dist
         if: ${{ needs.policy.outputs.allow-general-ci == 'true' }}
-        uses: rapidsai/shared-actions/setup-sccache-dist@9a9dc077d5c656b064e2865b34260970d666a6a7
+        uses: rapidsai/shared-actions/setup-sccache-dist@b66e0650d4ddd6d2629634f292106812bfaf9e61
         env:
           AWS_REGION: "${{env.AWS_REGION}}"
           AWS_ACCESS_KEY_ID: "${{env.AWS_ACCESS_KEY_ID}}"
