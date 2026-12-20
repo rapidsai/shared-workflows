@@ -120,3 +120,52 @@ def test_every_dependency_job_ends_by_reporting_what_it_took_from_the_escrow(pat
         else:
             expected = "${{ !cancelled() }}"
         assert reports[0]["if"] == expected, f"{path.name}:{job}"
+
+
+# A job's row in the release file, and what tells its matrix rows apart. Release run 50582001203 reported every row as
+# the reusable workflow's own job "build", and its escrow summary counted one row instead of 208.
+RELEASE_ROW = "${{ inputs.candidate-job }}"
+MATRIX_ROW = {
+    "cuda": "${{ matrix.CUDA_VER }}",
+    "python": "${{ matrix.PY_VER }}",
+    "arch": "${{ matrix.ARCH }}",
+    "image": "${{ matrix.LINUX_VER }}",
+}
+REPORT_ROWS = {
+    "conda-cpp-build-release.yaml": {"job": RELEASE_ROW, "family": "conda", **MATRIX_ROW},
+    "conda-python-build-release.yaml": {"job": RELEASE_ROW, "family": "conda", **MATRIX_ROW},
+    "wheels-build-release.yaml": {"job": RELEASE_ROW, "family": "wheel", **MATRIX_ROW},
+    "maven-build-release.yaml": {"job": RELEASE_ROW, "family": "maven", **MATRIX_ROW},
+    "ci-images-build-release.yaml": {
+        "job": "ci-imgs--build",
+        "family": "image",
+        "cuda": "${{ matrix.CUDA_VER }}",
+        "python": "${{ matrix.PYTHON_VER }}",
+        "arch": "${{ matrix.ARCH }}",
+        "image": "${{ matrix.IMAGE_REPO }} ${{ matrix.LINUX_VER }}",
+    },
+    "docker-images-build-release.yaml": {
+        "job": "docker--build",
+        "family": "image",
+        "cuda": "${{ matrix.CUDA_VER }}",
+        "python": "${{ matrix.PYTHON_VER }}",
+        "arch": "${{ matrix.ARCH }}",
+        "image": "${{ matrix.LINUX_VER }}",
+    },
+}
+
+
+@pytest.mark.parametrize("path", _dependency_workflows(), ids=lambda path: path.name)
+def test_every_escrow_report_names_its_row(path):
+    for job, steps in _dependency_jobs(yaml.safe_load(path.read_text())):
+        (report,) = [step for step in steps if str(step.get("uses", "")).startswith(REPORT)]
+        row = report.get("with") or {}
+        assert row.get("job") and row.get("family"), f"{path.name}:{job} reports no row"
+        assert row["job"] not in {"build", "${{ github.job }}"}, f"{path.name}:{job} names the reusable job"
+        if path.name in REPORT_ROWS:
+            assert row == REPORT_ROWS[path.name], f"{path.name}:{job}"
+
+
+def test_every_release_build_workflow_has_its_report_row_checked():
+    release = {path.name for path in _dependency_workflows() if path.name.endswith("-release.yaml")}
+    assert release == set(REPORT_ROWS)

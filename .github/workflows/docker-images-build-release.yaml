@@ -212,10 +212,10 @@ jobs:
             exit 1
           fi
       - name: Prepare frozen candidate build inputs
-        uses: rapidsai/shared-actions/release-candidate-dependencies@38be0a0a6af99937f8d4f74b8d70581d691c36ec # claude/row-closure-keys
+        uses: rapidsai/shared-actions/release-candidate-dependencies@e709ed9fe8e72a1bb7ac5d09fa90a63e1425d2f2 # claude/row-closure-keys
         env:
           RELEASE_CANDIDATE_SHARED_ACTIONS_REPOSITORY: rapidsai/shared-actions
-          RELEASE_CANDIDATE_SHARED_ACTIONS_REVISION: '38be0a0a6af99937f8d4f74b8d70581d691c36ec'
+          RELEASE_CANDIDATE_SHARED_ACTIONS_REVISION: 'e709ed9fe8e72a1bb7ac5d09fa90a63e1425d2f2'
         with:
           package-escrow-bucket: ${{ inputs.package-escrow-bucket }}
           package-escrow-region: ${{ inputs.package-escrow-region }}
@@ -461,7 +461,7 @@ jobs:
       # a later run reuses the pair or rebuilds it, never one image of it.
       - name: Publish run-bound private image catalog
         if: ${{ steps.row-reuse.outputs.reused != 'true' }}
-        uses: rapidsai/shared-actions/release-catalog-dispatch@38be0a0a6af99937f8d4f74b8d70581d691c36ec # claude/row-closure-keys
+        uses: rapidsai/shared-actions/release-catalog-dispatch@e709ed9fe8e72a1bb7ac5d09fa90a63e1425d2f2 # claude/row-closure-keys
         with:
           producer-repository: rapidsai/docker
           config: >-
@@ -479,7 +479,14 @@ jobs:
       # a successful build: this file allows no failure-path condition (see its multiarch manifest job).
       - name: Report what this job took from the package escrow
         if: ${{ steps.row-reuse.outputs.reused != 'true' }}
-        uses: rapidsai/shared-actions/package-escrow-proxy/report@38be0a0a6af99937f8d4f74b8d70581d691c36ec # claude/row-closure-keys
+        uses: rapidsai/shared-actions/package-escrow-proxy/report@e709ed9fe8e72a1bb7ac5d09fa90a63e1425d2f2 # claude/row-closure-keys
+        with:
+          job: docker--build
+          family: image
+          cuda: ${{ matrix.CUDA_VER }}
+          python: ${{ matrix.PYTHON_VER }}
+          arch: ${{ matrix.ARCH }}
+          image: ${{ matrix.LINUX_VER }}
 
   multiarch-manifest:
     name: multiarch manifest ${{ matrix.KIND }}, CUDA ${{ matrix.CUDA_VER }}
@@ -703,10 +710,10 @@ jobs:
       # only dependency setup exports (release run 50096370162 ran this job without it and failed every upload). This
       # job builds and installs nothing, so setup reads the train alone: no matrix row, escrow or Conda channel.
       - name: Read the frozen train's inputs
-        uses: rapidsai/shared-actions/release-candidate-dependencies@38be0a0a6af99937f8d4f74b8d70581d691c36ec # claude/row-closure-keys
+        uses: rapidsai/shared-actions/release-candidate-dependencies@e709ed9fe8e72a1bb7ac5d09fa90a63e1425d2f2 # claude/row-closure-keys
         env:
           RELEASE_CANDIDATE_SHARED_ACTIONS_REPOSITORY: rapidsai/shared-actions
-          RELEASE_CANDIDATE_SHARED_ACTIONS_REVISION: '38be0a0a6af99937f8d4f74b8d70581d691c36ec'
+          RELEASE_CANDIDATE_SHARED_ACTIONS_REVISION: 'e709ed9fe8e72a1bb7ac5d09fa90a63e1425d2f2'
         with:
           producer-repository: rapidsai/docker
           producer-sha: ${{ inputs.sha }}
@@ -716,7 +723,7 @@ jobs:
           implementation-mode: direct
           train-inputs-only: 'true'
       - name: Publish run-bound private index catalog
-        uses: rapidsai/shared-actions/release-catalog-dispatch@38be0a0a6af99937f8d4f74b8d70581d691c36ec # claude/row-closure-keys
+        uses: rapidsai/shared-actions/release-catalog-dispatch@e709ed9fe8e72a1bb7ac5d09fa90a63e1425d2f2 # claude/row-closure-keys
         with:
           producer-repository: rapidsai/docker
           config: >-

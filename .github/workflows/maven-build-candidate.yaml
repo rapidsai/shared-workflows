@@ -234,7 +234,7 @@ jobs:
             exit 1
           fi
       - name: Prepare candidate dependencies and build policy
-        uses: rapidsai/shared-actions/release-candidate-dependencies@38be0a0a6af99937f8d4f74b8d70581d691c36ec
+        uses: rapidsai/shared-actions/release-candidate-dependencies@e709ed9fe8e72a1bb7ac5d09fa90a63e1425d2f2
         with:
           package-escrow-bucket: ${{ inputs.package-escrow-bucket }}
           package-escrow-region: ${{ inputs.package-escrow-region }}
@@ -251,7 +251,7 @@ jobs:
           python-version: ${{ matrix.PY_VER }}
       - name: Serve the script's same-run Maven downloads from the local Maven repository
         if: ${{ inputs.maven-downloads != '' }}
-        uses: rapidsai/shared-actions/release-candidate-maven@38be0a0a6af99937f8d4f74b8d70581d691c36ec
+        uses: rapidsai/shared-actions/release-candidate-maven@e709ed9fe8e72a1bb7ac5d09fa90a63e1425d2f2
         with:
           operation: install-download-shim
           downloads: ${{ inputs.maven-downloads }}
@@ -261,7 +261,7 @@ jobs:
       # without the token the build's sccache client cannot authenticate.
       - name: Setup sccache-dist
         if: ${{ env.RAPIDS_RELEASE_CANDIDATE_SCCACHE == 'true' }}
-        uses: rapidsai/shared-actions/setup-sccache-dist@38be0a0a6af99937f8d4f74b8d70581d691c36ec
+        uses: rapidsai/shared-actions/setup-sccache-dist@e709ed9fe8e72a1bb7ac5d09fa90a63e1425d2f2
         with:
           log-file: "${{ env.RAPIDS_ARTIFACTS_DIR }}/sccache.log"
           request-timeout: ${{ inputs.sccache-dist-request-timeout }}
@@ -295,7 +295,7 @@ jobs:
         run: echo "name=${UNIT#maven:}-${ARCH}-cuda${CUDA_VERSION//./_}" >> "${GITHUB_OUTPUT}"
       - name: Package the Maven build for the release catalog
         id: package
-        uses: rapidsai/shared-actions/release-candidate-maven@38be0a0a6af99937f8d4f74b8d70581d691c36ec
+        uses: rapidsai/shared-actions/release-candidate-maven@e709ed9fe8e72a1bb7ac5d09fa90a63e1425d2f2
         with:
           operation: package
           package: ${{ inputs.maven-package }}
@@ -319,7 +319,7 @@ jobs:
           role-duration-seconds: 3600 # 1h, the producer role's maximum session duration
           role-to-assume: ${{ inputs.candidate-role == 'release-build' && 'arn:aws:iam::279114543810:role/gha-oidc-rc-release-build' || format('arn:aws:iam::279114543810:role/gha-oidc-rc-producer-{0}', inputs.candidate-producer-repository-id || github.repository_id) }}
       - name: Create Maven release catalog companion
-        uses: rapidsai/shared-actions/release-catalog-dispatch@38be0a0a6af99937f8d4f74b8d70581d691c36ec
+        uses: rapidsai/shared-actions/release-catalog-dispatch@e709ed9fe8e72a1bb7ac5d09fa90a63e1425d2f2
         with:
           producer-repository: ${{ inputs.candidate-producer-repository-id != '' && inputs.repo || '' }}
           config: ${{ steps.package.outputs.config }}
@@ -333,4 +333,11 @@ jobs:
       # a no-op when the escrow is off.
       - name: Report what this job took from the package escrow
         if: ${{ !cancelled() }}
-        uses: rapidsai/shared-actions/package-escrow-proxy/report@38be0a0a6af99937f8d4f74b8d70581d691c36ec
+        uses: rapidsai/shared-actions/package-escrow-proxy/report@e709ed9fe8e72a1bb7ac5d09fa90a63e1425d2f2
+        with:
+          job: ${{ inputs.candidate-unit-id }}
+          family: maven
+          cuda: ${{ matrix.CUDA_VER }}
+          python: ${{ matrix.PY_VER }}
+          arch: ${{ matrix.ARCH }}
+          image: ${{ matrix.LINUX_VER }}
