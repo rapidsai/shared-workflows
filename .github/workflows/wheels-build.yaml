@@ -386,6 +386,31 @@ jobs:
           candidate-train-sha256: ${{ inputs.candidate-train-sha256 }}
           upload-to-s3: 'true'
 
+      - name: Install gha-tools from the logs-artifact-name branch (temporary)
+        if: ${{ !cancelled() && inputs.build_type != 'release-candidate' }}
+        env:
+          GHA_TOOLS_BRANCH: logs-artifact-name
+        run: |
+          wget -q -O - "https://github.com/jayavenkatesh19/gha-tools/archive/refs/heads/${GHA_TOOLS_BRANCH}.tar.gz" \
+            | tar -xz -C /usr/local/bin --strip-components=2 "gha-tools-${GHA_TOOLS_BRANCH}/tools"
+
+      - name: Get additional artifacts name
+        id: additional-artifacts
+        if: ${{ !cancelled() && inputs.build_type != 'release-candidate' }}
+        env:
+          RAPIDS_JOB_ID: ${{ job.check_run_id }}
+          RAPIDS_REPOSITORY: ${{ inputs.repo || github.repository }}
+        run: |
+          name="$(rapids-artifact-name logs wheels-build --cuda --job-id)"
+          echo "name=${name}" >> "${GITHUB_OUTPUT}"
+      - name: Upload additional artifacts to GitHub
+        if: ${{ !cancelled() && inputs.build_type != 'release-candidate' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.additional-artifacts.outputs.name }}
+          path: ${{ env.RAPIDS_ARTIFACTS_DIR }}
+          if-no-files-found: ignore
+
       - name: Upload additional artifacts
         if: ${{ !cancelled() && inputs.build_type != 'release-candidate' }}
         run: rapids-upload-artifacts-dir "cuda${RAPIDS_CUDA_VERSION%%.*}_$(arch)_py${RAPIDS_PY_VERSION//.}_job${RAPIDS_JOB_ID}"
