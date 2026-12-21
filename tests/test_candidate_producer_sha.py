@@ -33,8 +33,8 @@ def test_dependency_steps_exist():
 @pytest.mark.parametrize(("workflow", "steps", "index"), STEPS)
 def test_named_producer_also_names_its_commit(workflow, steps, index):
     inputs = steps[index]["with"]
-    if workflow == "ci-images-build-release.yaml":
-        # This entrypoint only ever builds ci-imgs, at the commit the train names.
+    if workflow in ("ci-images-build-release.yaml", "ci-images-index-release.yaml"):
+        # These entrypoints only ever build or index ci-imgs, at the commit the train names.
         assert inputs["producer-repository"] == "rapidsai/ci-imgs"
         assert inputs["producer-sha"] == "${{ inputs.sha }}"
         return
@@ -56,7 +56,12 @@ def test_named_producer_also_names_its_commit(workflow, steps, index):
 
 @pytest.mark.parametrize(("workflow", "steps", "index"), STEPS)
 def test_producer_commit_is_resolved_before_dependencies(workflow, steps, index):
-    if workflow in ("custom-job-candidate.yaml", "ci-images-build-release.yaml", "docker-images-build-release.yaml"):
+    if workflow in (
+        "custom-job-candidate.yaml",
+        "ci-images-build-release.yaml",
+        "ci-images-index-release.yaml",
+        "docker-images-build-release.yaml",
+    ):
         pytest.skip("this entrypoint takes the producer commit from inputs.sha")
     earlier = []
     for step in steps[:index]:
