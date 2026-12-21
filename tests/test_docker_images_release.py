@@ -749,6 +749,11 @@ if args[:3] == ["buildx", "imagetools", "inspect"] and args[-1] == "--raw":
     ref = args[3]
     key = ref.split("@", 1)[1].replace(":", "-") if "@" in ref else "tag-" + ref.rsplit(":", 1)[1]
     path = registry / key
+    misses = registry.parent / ("misses-" + key)
+    if misses.exists() and int(misses.read_text()) > 0:
+        misses.write_text(str(int(misses.read_text()) - 1))
+        sys.stderr.write("ERROR: " + ref + ": not found\\n")
+        sys.exit(1)
     if not path.exists():
         sys.stderr.write("not found: " + ref + "\\n")
         sys.exit(1)
@@ -773,7 +778,12 @@ def image_record(manifest, arch, **changes):
     return record
 
 
-def run_index(tmp_path, *, records=None, registry=None, create_status="0", **overrides):
+FAKE_SLEEP = """#!/bin/sh
+echo "sleep $*" >> "$DOCKER_LOG"
+"""
+
+
+def run_index(tmp_path, *, records=None, registry=None, create_status="0", misses=None, **overrides):
     records = [image_record(AMD, "amd64"), image_record(ARM, "arm64")] if records is None else records
     registry = (
         {sha(AMD): AMD, sha(ARM): ARM, sha(GOOD_INDEX): GOOD_INDEX, "tag": GOOD_INDEX} if registry is None else registry
@@ -783,8 +793,14 @@ def run_index(tmp_path, *, records=None, registry=None, create_status="0", **ove
     fake = bin_dir / "docker"
     fake.write_text(FAKE_DOCKER.format(python=sys.executable))
     fake.chmod(0o755)
+    (bin_dir / "sleep").write_text(FAKE_SLEEP)
+    (bin_dir / "sleep").chmod(0o755)
     directory = tmp_path / "registry"
     directory.mkdir()
+    # How many reads of a key GHCR answers "not found" before it serves the key (a tag or digest just pushed).
+    for key, count in (misses or {}).items():
+        name = "tag-" + INDEX_TAG if key == "tag" else key.replace(":", "-")
+        (tmp_path / f"misses-{name}").write_text(str(count))
     for key, data in registry.items():
         name = "tag-" + INDEX_TAG if key == "tag" else key.replace(":", "-")
         (directory / name).write_bytes(data)
@@ -848,6 +864,32 @@ def test_the_index_is_assembled_from_exactly_the_two_arch_manifests_and_read_bac
         "platform": "linux/amd64+linux/arm64",
     }
     assert sorted(path.name for path in directory.iterdir()) == [name, "package-identity.json"]
+
+
+@pytest.mark.parametrize("key", ["tag", sha(GOOD_INDEX)])
+def test_an_index_ghcr_does_not_serve_yet_is_read_again_until_it_does(tmp_path, key):
+    # 26.12 run 50646869862: GHCR answered "not found" for the tag imagetools create had pushed three seconds earlier.
+    result, directory, log = run_index(tmp_path, misses={key: 3})
+    assert result.returncode == 0, result.stderr
+    assert [line for line in log if line.startswith("sleep ")] == ["sleep 2", "sleep 4", "sleep 8"]
+    assert len([line for line in log if " create " in f" {line} "]) == 1, "the index is pushed once"
+    assert (directory / "index-base-26.12-cuda12.oci-index.json").exists()
+
+
+@pytest.mark.parametrize("key", ["tag", sha(GOOD_INDEX)])
+def test_an_index_ghcr_never_serves_fails_after_bounded_reads_and_records_nothing(tmp_path, key):
+    result, directory, log = run_index(tmp_path, misses={key: 100})
+    assert result.returncode != 0
+    assert "GHCR does not serve" in result.stderr
+    assert [line for line in log if line.startswith("sleep ")] == [
+        "sleep 2",
+        "sleep 4",
+        "sleep 8",
+        "sleep 16",
+        "sleep 30",
+    ]
+    assert len([line for line in log if " create " in f" {line} "]) == 1, "the index is never pushed again"
+    assert not directory.exists() or not list(directory.iterdir())
 
 
 def assert_refused_before_any_side_effect(result, directory, log, *, created=False):

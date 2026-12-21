@@ -656,19 +656,34 @@ jobs:
           docker buildx imagetools create --tag "${index_ref}" \
             "ghcr.io/${repository}@${amd_digest}" "ghcr.io/${repository}@${arm_digest}"
 
-          # Name the index by the digest its bytes hash to, then read it back by that digest.
-          docker buildx imagetools inspect "${index_ref}" --raw > "${work}/tag.json.out"
+          # Name the index by the digest its bytes hash to, then read it back by that digest. GHCR can answer "not
+          # found" for a tag or digest for a few seconds after it was pushed (26.12 run 50646869862), so each read is
+          # tried again over about a minute; the index is never pushed again, and a read that never succeeds fails.
+          read_delays=(2 4 8 16 30)
+          tag_read=""
+          for delay in "${read_delays[@]}" ""; do
+            if docker buildx imagetools inspect "${index_ref}" --raw > "${work}/tag.json.out"; then
+              tag_read=yes
+              break
+            fi
+            [[ -z "${delay}" ]] || sleep "${delay}"
+          done
+          [[ -n "${tag_read}" ]] || { echo "GHCR does not serve the created index ${index_ref}" >&2; exit 1; }
           index_digest=""
           candidates=("sha256:$(sha256sum "${work}/tag.json.out" | awk '{print $1}')")
           if [[ "$(tail -c 1 "${work}/tag.json.out" | od -An -c | tr -d ' ')" == '\n' ]]; then
             head -c "$(( $(wc -c < "${work}/tag.json.out") - 1 ))" "${work}/tag.json.out" > "${work}/tag.json"
             candidates+=("sha256:$(sha256sum "${work}/tag.json" | awk '{print $1}')")
           fi
-          for candidate in "${candidates[@]}"; do
-            if read_by_digest "${candidate}" "${work}/index.json"; then
-              index_digest="${candidate}"
-              break
-            fi
+          for delay in "${read_delays[@]}" ""; do
+            for candidate in "${candidates[@]}"; do
+              if read_by_digest "${candidate}" "${work}/index.json"; then
+                index_digest="${candidate}"
+                break
+              fi
+            done
+            [[ -z "${index_digest}" && -n "${delay}" ]] || break
+            sleep "${delay}"
           done
           [[ -n "${index_digest}" ]] || { echo "GHCR does not serve the created index by any digest of its bytes" >&2; exit 1; }
 
