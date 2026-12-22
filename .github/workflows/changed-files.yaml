@@ -63,7 +63,7 @@ jobs:
           persist-credentials: true
       - name: Calculate changed files
         id: changed-files
-        uses: rapidsai/shared-actions/changed-files@9796bfab61c9d57801ac30e3671d45913da7fbd5
+        uses: rapidsai/shared-actions/changed-files@c72657677aae1ae4ac35516387e7c57092c07c7a
         with:
           files_yaml: ${{ inputs.files_yaml }}
           transform_expr: ${{ inputs.transform_expr }}

@@ -246,7 +246,7 @@ jobs:
 
       - name: Setup sccache-dist
         if: ${{ needs.policy.outputs.allow-general-ci == 'true' }}
-        uses: rapidsai/shared-actions/setup-sccache-dist@9796bfab61c9d57801ac30e3671d45913da7fbd5
+        uses: rapidsai/shared-actions/setup-sccache-dist@c72657677aae1ae4ac35516387e7c57092c07c7a
         env:
           AWS_REGION: "${{env.AWS_REGION}}"
           AWS_ACCESS_KEY_ID: "${{env.AWS_ACCESS_KEY_ID}}"
