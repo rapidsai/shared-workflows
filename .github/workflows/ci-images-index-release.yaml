@@ -168,10 +168,10 @@ jobs:
       # The catalog upload needs the train's implementation revisions and its source and build input records, which
       # only dependency setup exports. This job builds and installs nothing, so setup reads the train alone.
       - name: Read the frozen train's inputs
-        uses: rapidsai/shared-actions/release-candidate-dependencies@0af0ad804ae4784ad88e2346c928dc6cb1e8c5d3 # claude/upstream-selection-order
+        uses: rapidsai/shared-actions/release-candidate-dependencies@9796bfab61c9d57801ac30e3671d45913da7fbd5 # claude/reuse-cause-accuracy
         env:
           RELEASE_CANDIDATE_SHARED_ACTIONS_REPOSITORY: rapidsai/shared-actions
-          RELEASE_CANDIDATE_SHARED_ACTIONS_REVISION: '0af0ad804ae4784ad88e2346c928dc6cb1e8c5d3'
+          RELEASE_CANDIDATE_SHARED_ACTIONS_REVISION: '9796bfab61c9d57801ac30e3671d45913da7fbd5'
         with:
           producer-repository: rapidsai/ci-imgs
           producer-sha: ${{ inputs.sha }}
@@ -181,7 +181,7 @@ jobs:
           implementation-mode: direct
           train-inputs-only: 'true'
       - name: Publish run-bound private index catalog
-        uses: rapidsai/shared-actions/release-catalog-dispatch@0af0ad804ae4784ad88e2346c928dc6cb1e8c5d3 # claude/upstream-selection-order
+        uses: rapidsai/shared-actions/release-catalog-dispatch@9796bfab61c9d57801ac30e3671d45913da7fbd5 # claude/reuse-cause-accuracy
         with:
           producer-repository: rapidsai/ci-imgs
           config: >-
