@@ -107,7 +107,7 @@ def test_the_shared_actions_revision_env_names_the_sha_the_action_is_pinned_to()
             assert s["env"]["RELEASE_CANDIDATE_SHARED_ACTIONS_REPOSITORY"] == "rapidsai/shared-actions"
 
 
-REUSE_ACTIONS_SHA = "c72657677aae1ae4ac35516387e7c57092c07c7a"
+REUSE_ACTIONS_SHA = "fe3e8168154447c0f4d1fea8db70a5c86b260f94"
 
 
 def test_every_shared_actions_step_uses_the_revision_that_keys_docker_rows():
@@ -123,7 +123,7 @@ def test_every_shared_actions_pin_names_its_readable_ref_in_a_comment():
     text = WORKFLOW.read_text()
     pins = re.findall(r"uses: rapidsai/shared-actions/\S+@[0-9a-f]{40}.*", text)
     assert len(pins) == 5
-    assert all(pin.endswith(" # claude/docker-key-image-locks") for pin in pins), pins
+    assert all(pin.endswith(" # claude/maven-bundle-checksums") for pin in pins), pins
 
 
 def test_every_checkout_that_names_a_ref_names_a_commit_the_caller_pinned():
