@@ -107,7 +107,7 @@ def test_the_shared_actions_revision_env_names_the_sha_the_action_is_pinned_to()
             assert s["env"]["RELEASE_CANDIDATE_SHARED_ACTIONS_REPOSITORY"] == "rapidsai/shared-actions"
 
 
-REUSE_ACTIONS_SHA = "8a65f8b9ccfc4c423a6f15b79f52958b80901dec"
+REUSE_ACTIONS_SHA = "0af0ad804ae4784ad88e2346c928dc6cb1e8c5d3"
 
 
 def test_every_shared_actions_step_uses_the_revision_that_keys_docker_rows():
@@ -123,7 +123,7 @@ def test_every_shared_actions_pin_names_its_readable_ref_in_a_comment():
     text = WORKFLOW.read_text()
     pins = re.findall(r"uses: rapidsai/shared-actions/\S+@[0-9a-f]{40}.*", text)
     assert len(pins) == 5
-    assert all(pin.endswith(" # claude/ci-images-index") for pin in pins), pins
+    assert all(pin.endswith(" # claude/upstream-selection-order") for pin in pins), pins
 
 
 def test_every_checkout_that_names_a_ref_names_a_commit_the_caller_pinned():

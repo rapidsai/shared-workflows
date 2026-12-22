@@ -212,10 +212,10 @@ jobs:
             exit 1
           fi
       - name: Prepare frozen candidate build inputs
-        uses: rapidsai/shared-actions/release-candidate-dependencies@8a65f8b9ccfc4c423a6f15b79f52958b80901dec # claude/ci-images-index
+        uses: rapidsai/shared-actions/release-candidate-dependencies@0af0ad804ae4784ad88e2346c928dc6cb1e8c5d3 # claude/upstream-selection-order
         env:
           RELEASE_CANDIDATE_SHARED_ACTIONS_REPOSITORY: rapidsai/shared-actions
-          RELEASE_CANDIDATE_SHARED_ACTIONS_REVISION: '8a65f8b9ccfc4c423a6f15b79f52958b80901dec'
+          RELEASE_CANDIDATE_SHARED_ACTIONS_REVISION: '0af0ad804ae4784ad88e2346c928dc6cb1e8c5d3'
         with:
           package-escrow-bucket: ${{ inputs.package-escrow-bucket }}
           package-escrow-region: ${{ inputs.package-escrow-region }}
@@ -461,7 +461,7 @@ jobs:
       # a later run reuses the pair or rebuilds it, never one image of it.
       - name: Publish run-bound private image catalog
         if: ${{ steps.row-reuse.outputs.reused != 'true' }}
-        uses: rapidsai/shared-actions/release-catalog-dispatch@8a65f8b9ccfc4c423a6f15b79f52958b80901dec # claude/ci-images-index
+        uses: rapidsai/shared-actions/release-catalog-dispatch@0af0ad804ae4784ad88e2346c928dc6cb1e8c5d3 # claude/upstream-selection-order
         with:
           producer-repository: rapidsai/docker
           config: >-
@@ -479,7 +479,7 @@ jobs:
       # a successful build: this file allows no failure-path condition (see its multiarch manifest job).
       - name: Report what this job took from the package escrow
         if: ${{ steps.row-reuse.outputs.reused != 'true' }}
-        uses: rapidsai/shared-actions/package-escrow-proxy/report@8a65f8b9ccfc4c423a6f15b79f52958b80901dec # claude/ci-images-index
+        uses: rapidsai/shared-actions/package-escrow-proxy/report@0af0ad804ae4784ad88e2346c928dc6cb1e8c5d3 # claude/upstream-selection-order
         with:
           job: docker--build
           family: image
@@ -725,10 +725,10 @@ jobs:
       # only dependency setup exports (release run 50096370162 ran this job without it and failed every upload). This
       # job builds and installs nothing, so setup reads the train alone: no matrix row, escrow or Conda channel.
       - name: Read the frozen train's inputs
-        uses: rapidsai/shared-actions/release-candidate-dependencies@8a65f8b9ccfc4c423a6f15b79f52958b80901dec # claude/ci-images-index
+        uses: rapidsai/shared-actions/release-candidate-dependencies@0af0ad804ae4784ad88e2346c928dc6cb1e8c5d3 # claude/upstream-selection-order
         env:
           RELEASE_CANDIDATE_SHARED_ACTIONS_REPOSITORY: rapidsai/shared-actions
-          RELEASE_CANDIDATE_SHARED_ACTIONS_REVISION: '8a65f8b9ccfc4c423a6f15b79f52958b80901dec'
+          RELEASE_CANDIDATE_SHARED_ACTIONS_REVISION: '0af0ad804ae4784ad88e2346c928dc6cb1e8c5d3'
         with:
           producer-repository: rapidsai/docker
           producer-sha: ${{ inputs.sha }}
@@ -738,7 +738,7 @@ jobs:
           implementation-mode: direct
           train-inputs-only: 'true'
       - name: Publish run-bound private index catalog
-        uses: rapidsai/shared-actions/release-catalog-dispatch@8a65f8b9ccfc4c423a6f15b79f52958b80901dec # claude/ci-images-index
+        uses: rapidsai/shared-actions/release-catalog-dispatch@0af0ad804ae4784ad88e2346c928dc6cb1e8c5d3 # claude/upstream-selection-order
         with:
           producer-repository: rapidsai/docker
           config: >-
