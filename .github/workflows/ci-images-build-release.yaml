@@ -195,10 +195,10 @@ jobs:
             echo "base-images=${bases}"
           } >> "${GITHUB_OUTPUT}"
       - name: Prepare frozen candidate build inputs
-        uses: rapidsai/shared-actions/release-candidate-dependencies@fe3e8168154447c0f4d1fea8db70a5c86b260f94
+        uses: rapidsai/shared-actions/release-candidate-dependencies@e71d3d08ad8cfb0f08bd6ea16016eab399dca1b0
         env:
           RELEASE_CANDIDATE_SHARED_ACTIONS_REPOSITORY: rapidsai/shared-actions
-          RELEASE_CANDIDATE_SHARED_ACTIONS_REVISION: 'fe3e8168154447c0f4d1fea8db70a5c86b260f94'
+          RELEASE_CANDIDATE_SHARED_ACTIONS_REVISION: 'e71d3d08ad8cfb0f08bd6ea16016eab399dca1b0'
         with:
           package-escrow-bucket: ${{ inputs.package-escrow-bucket }}
           package-escrow-region: ${{ inputs.package-escrow-region }}
@@ -374,7 +374,7 @@ jobs:
           role-to-assume: arn:aws:iam::279114543810:role/gha-oidc-rc-release-build
       - name: Publish run-bound private image catalog
         if: ${{ steps.row-reuse.outputs.reused != 'true' }}
-        uses: rapidsai/shared-actions/release-catalog-dispatch@fe3e8168154447c0f4d1fea8db70a5c86b260f94
+        uses: rapidsai/shared-actions/release-catalog-dispatch@e71d3d08ad8cfb0f08bd6ea16016eab399dca1b0
         with:
           producer-repository: rapidsai/ci-imgs
           config: >-
@@ -391,7 +391,7 @@ jobs:
       # a no-op when the escrow is off.
       - name: Report what this job took from the package escrow
         if: ${{ (!cancelled()) && steps.row-reuse.outputs.reused != 'true' }}
-        uses: rapidsai/shared-actions/package-escrow-proxy/report@fe3e8168154447c0f4d1fea8db70a5c86b260f94
+        uses: rapidsai/shared-actions/package-escrow-proxy/report@e71d3d08ad8cfb0f08bd6ea16016eab399dca1b0
         with:
           job: ci-imgs--build
           family: image

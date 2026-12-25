@@ -268,7 +268,7 @@ jobs:
       - name: Resolve controller-bound candidate metadata
         id: candidate-context
         if: ${{ inputs.candidate-train-sha256 == '' }}
-        uses: rapidsai/shared-actions/release-candidate-context@fe3e8168154447c0f4d1fea8db70a5c86b260f94
+        uses: rapidsai/shared-actions/release-candidate-context@e71d3d08ad8cfb0f08bd6ea16016eab399dca1b0
         with:
           producer-repository: ${{ inputs.candidate-producer-repository-id != '' && inputs.repo || '' }}
           producer-repository-id: ${{ inputs.candidate-producer-repository-id }}
@@ -303,7 +303,7 @@ jobs:
         run: | # zizmor: ignore[template-injection]
           echo "RAPIDS_BASE_BRANCH=${{ fromJSON(steps.get-pr-info.outputs.pr-info).base.ref }}" >> "${GITHUB_ENV}"
       - name: Standardize repository information
-        uses: rapidsai/shared-actions/rapids-github-info@fe3e8168154447c0f4d1fea8db70a5c86b260f94
+        uses: rapidsai/shared-actions/rapids-github-info@e71d3d08ad8cfb0f08bd6ea16016eab399dca1b0
         with:
           repo: ${{ inputs.repo }}
           branch: ${{ inputs.branch }}
@@ -319,7 +319,7 @@ jobs:
           role-to-assume: ${{ inputs.candidate-role == 'release-build' && 'arn:aws:iam::279114543810:role/gha-oidc-rc-release-build' || format('arn:aws:iam::279114543810:role/gha-oidc-rc-producer-{0}', inputs.candidate-producer-repository-id || github.repository_id) }}
       - name: Prepare candidate dependencies and build policy
         if: ${{ (inputs.candidate-docs || inputs.candidate-dependency-family != '') }}
-        uses: rapidsai/shared-actions/release-candidate-dependencies@fe3e8168154447c0f4d1fea8db70a5c86b260f94
+        uses: rapidsai/shared-actions/release-candidate-dependencies@e71d3d08ad8cfb0f08bd6ea16016eab399dca1b0
         with:
           package-escrow-bucket: ${{ inputs.package-escrow-bucket }}
           package-escrow-region: ${{ inputs.package-escrow-region }}
@@ -340,7 +340,7 @@ jobs:
       # without the token the build's sccache client cannot authenticate.
       - name: Setup sccache-dist
         if: ${{ env.RAPIDS_RELEASE_CANDIDATE_SCCACHE == 'true' }}
-        uses: rapidsai/shared-actions/setup-sccache-dist@fe3e8168154447c0f4d1fea8db70a5c86b260f94
+        uses: rapidsai/shared-actions/setup-sccache-dist@e71d3d08ad8cfb0f08bd6ea16016eab399dca1b0
         with:
           log-file: "${{ env.RAPIDS_ARTIFACTS_DIR }}/sccache.log"
           request-timeout: ${{ inputs.sccache-dist-request-timeout }}
@@ -365,7 +365,7 @@ jobs:
           persist-credentials: false
       - name: Stage candidate documentation privately
         if: ${{ inputs.candidate-docs }}
-        uses: rapidsai/shared-actions/release-candidate-docs@fe3e8168154447c0f4d1fea8db70a5c86b260f94
+        uses: rapidsai/shared-actions/release-candidate-docs@e71d3d08ad8cfb0f08bd6ea16016eab399dca1b0
         with:
           candidate-train-sha256: ${{ inputs.candidate-train-sha256 || steps.candidate-context.outputs.train-sha256 }}
       - name: Set up uv for candidate documentation
@@ -417,7 +417,7 @@ jobs:
           role-to-assume: ${{ inputs.candidate-role == 'release-build' && 'arn:aws:iam::279114543810:role/gha-oidc-rc-release-build' || format('arn:aws:iam::279114543810:role/gha-oidc-rc-producer-{0}', inputs.candidate-producer-repository-id || github.repository_id) }}
       - name: Create release catalog companion
         if: ${{ inputs.release-catalog-config != '' }}
-        uses: rapidsai/shared-actions/release-catalog-dispatch@fe3e8168154447c0f4d1fea8db70a5c86b260f94
+        uses: rapidsai/shared-actions/release-catalog-dispatch@e71d3d08ad8cfb0f08bd6ea16016eab399dca1b0
         with:
           producer-repository: ${{ inputs.candidate-producer-repository-id != '' && inputs.repo || '' }}
           config: ${{ inputs.release-catalog-config }}
@@ -431,7 +431,7 @@ jobs:
       # a no-op when the escrow is off.
       - name: Report what this job took from the package escrow
         if: ${{ !cancelled() }}
-        uses: rapidsai/shared-actions/package-escrow-proxy/report@fe3e8168154447c0f4d1fea8db70a5c86b260f94
+        uses: rapidsai/shared-actions/package-escrow-proxy/report@e71d3d08ad8cfb0f08bd6ea16016eab399dca1b0
         with:
           job: ${{ inputs.candidate-unit-id }}--${{ inputs.build_workflow_name }}
           family: ${{ inputs.candidate-dependency-family }}

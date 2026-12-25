@@ -92,14 +92,14 @@ expected_digest="$(make_train 0.9.0)"
 run_selector "${expected_digest}" conda "${temporary_directory}/environment"
 grep -Fxq 'RAPIDS_RELEASE_CANDIDATE_UNIT_VERSION=0.9.0' "${temporary_directory}/environment"
 
-# UCXX deliberately freezes its package identity with a two-component version.
+# UCXX has its own version, frozen per family as it publishes them: padded on conda, normalized for wheels.
 ucxx_sha=abcdefabcdefabcdefabcdefabcdefabcdefabcd
 ucxx_base="$(jq -cn --arg sha "${ucxx_sha}" '
   {
     schema_version: 2,
     version_contract: {
       package_versions: {conda: "26.12.00", wheel: "26.12.0"},
-      unit_package_versions: {"conda:ucxx": "0.53", "wheel:ucxx": "0.53"}
+      unit_package_versions: {"conda:ucxx": "0.53.00", "wheel:ucxx": "0.53.0"}
     },
     source_revisions: {ucxx: $sha},
     github_repositories: {ucxx: "rapidsai/ucxx"},
@@ -111,11 +111,12 @@ ucxx_base="$(jq -cn --arg sha "${ucxx_sha}" '
 ucxx_digest="$(jq -cSj . <<<"${ucxx_base}" | sha256sum | awk '{print $1}')"
 jq -cn --argjson base "${ucxx_base}" --arg train_sha "${ucxx_digest}" \
   '$base + {train_sha256: $train_sha}' >"${temporary_directory}/train.json"
-for family in conda wheel; do
+for expected in conda=0.53.00 wheel=0.53.0; do
+  family="${expected%%=*}"
   : >"${temporary_directory}/environment"
   run_selector "${ucxx_digest}" "${family}" "${temporary_directory}/environment" \
     ucxx "${ucxx_sha}"
-  grep -Fxq 'RAPIDS_RELEASE_CANDIDATE_UNIT_VERSION=0.53' "${temporary_directory}/environment"
+  grep -Fxq "RAPIDS_RELEASE_CANDIDATE_UNIT_VERSION=${expected#*=}" "${temporary_directory}/environment"
 done
 
 # A two-component allowance is numeric-only; prerelease suffixes remain invalid.
