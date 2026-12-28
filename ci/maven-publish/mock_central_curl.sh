@@ -40,6 +40,10 @@ case "${url}" in
     if [[ -z ${purls} ]]; then
       purls=$(jq -cn --arg purl "${PORTAL_PURL:-pkg:maven/ai.rapids/example@26.08.0}" '[$purl]')
     fi
+    # The Portal may report purls differently once publication starts.
+    if [[ -f ${MOCK_STATE_DIR}/publish-requested && -n ${AFTER_PUBLISH_PURLS:-} ]]; then
+      purls=${AFTER_PUBLISH_PURLS}
+    fi
     body=$(jq -n --arg state "${state}" --argjson purls "${purls}" \
       '{deploymentState: $state, purls: $purls}')
     ;;
