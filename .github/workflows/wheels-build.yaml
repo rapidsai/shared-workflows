@@ -386,6 +386,22 @@ jobs:
           candidate-train-sha256: ${{ inputs.candidate-train-sha256 }}
           upload-to-s3: 'true'
 
+      - name: Upload additional artifacts to GitHub
+        id: upload-logs
+        if: ${{ !cancelled() && inputs.build_type != 'release-candidate' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: logs-${{ job.check_run_id }}
+          path: ${{ env.RAPIDS_ARTIFACTS_DIR }}
+          if-no-files-found: ignore
+
+      - name: Link additional artifacts in the job summary
+        if: ${{ !cancelled() && steps.upload-logs.outputs.artifact-url != '' }}
+        env:
+          LOGS_URL: ${{ steps.upload-logs.outputs.artifact-url }}
+        run: |
+          echo "Build logs and reports: ${LOGS_URL}" >> "${GITHUB_STEP_SUMMARY}"
+
       - name: Upload additional artifacts
         if: ${{ !cancelled() && inputs.build_type != 'release-candidate' }}
         run: rapids-upload-artifacts-dir "cuda${RAPIDS_CUDA_VERSION%%.*}_$(arch)_py${RAPIDS_PY_VERSION//.}_job${RAPIDS_JOB_ID}"
