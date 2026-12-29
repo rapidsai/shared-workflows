@@ -1,5 +1,11 @@
 on:
   workflow_call:
+    outputs:
+      docs-preview-urls:
+        description: |
+          JSON object mapping the docs project to its Read the Docs PR preview URL, in the
+          same shape as custom-job.yaml's 'docs-preview-urls' output (for docs-preview-status.yaml).
+        value: ${{ jobs.upload.outputs.docs-preview-urls }}
     inputs:
       artifact-name:
         description: |
@@ -23,6 +29,8 @@ jobs:
     runs-on: ubuntu-slim
     permissions:
       pull-requests: read
+    outputs:
+      docs-preview-urls: ${{ steps.preview-url.outputs.docs-preview-urls }}
     steps:
       - name: Get PR info
         id: get-pr-info
@@ -43,3 +51,16 @@ jobs:
           version-type: external
           version-name: ${{ fromJSON(steps.get-pr-info.outputs.pr-info).number }}
           commit: ${{ github.sha }}
+      # Read the Docs Community serves PR previews at a deterministic URL built from the
+      # project slug and the PR number.
+      - name: Compute Read the Docs preview URL
+        id: preview-url
+        env:
+          PROJECT: ${{ inputs.docs-project }}
+          PR_NUMBER: ${{ fromJSON(steps.get-pr-info.outputs.pr-info).number }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          url="https://${PROJECT}--${PR_NUMBER}.org.readthedocs.build/en/${PR_NUMBER}/"
+          urls=$(jq -cn --arg p "${PROJECT}" --arg u "${url}" '{($p): $u}')
+          echo "docs-preview-urls=${urls}" >> "${GITHUB_OUTPUT}"

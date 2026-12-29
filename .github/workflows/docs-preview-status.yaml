@@ -50,9 +50,20 @@ jobs:
             echo "::error::docs preview URL for project must be an https:// URL without whitespace or markdown/HTML special characters"
             exit 1
           fi
+          if [[ "${url}" =~ ^https://[^/]+\.readthedocs\.build/ ]]; then
+            # Read the Docs preview: post the status Read the Docs would post for a PR build
+            # (its GitHub App isn't used), with "upload" instead of "build" since docs are built in CI.
+            context="docs/readthedocs.org:${PROJECT}"
+            description="Read the Docs upload succeeded!"
+          else
+            # TODO: remove this branch once all projects upload PR docs to Read the Docs
+            # (https://github.com/rapidsai/build-planning/issues/201).
+            context="docs-preview"
+            description="${PROJECT} docs preview (NVIDIA VPN required)"
+          fi
           gh api --method POST "repos/${REPO}/statuses/${SHA}" \
             -f state=success \
-            -f context="docs-preview" \
-            -f description="${PROJECT} docs preview (NVIDIA VPN required)" \
+            -f context="${context}" \
+            -f description="${description}" \
             -f target_url="${url}"
           echo "- [${PROJECT} docs preview](${url})" >> "${GITHUB_STEP_SUMMARY}"
