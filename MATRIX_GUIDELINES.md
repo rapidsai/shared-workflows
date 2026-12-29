@@ -15,7 +15,7 @@ Test matrices span multiple dimensions:
 - **CPU Architecture** (`ARCH`): `amd64`, `arm64`
 - **CUDA Version** (`CUDA_VER`): e.g., `12.2.2`, `12.9.2`, `13.4.3`
 - **Python Version** (`PY_VER`): e.g., `3.12`, `3.13`, `3.14`
-- **GPU Architecture** (`GPU`): `l4`, `a100`, `h100`
+- **GPU Architecture** (`GPU`): `l4`, `a100`, `h100`, `rtxa6000`
 - **Driver Version** (`DRIVER`): `earliest`, `latest`
 - **Linux Distribution** (`LINUX_VER`): `rockylinux8`, `ubuntu22.04`, `ubuntu24.04`
 - **Dependencies** (`DEPENDENCIES`): `oldest`, `latest`
