@@ -107,7 +107,7 @@ def test_the_shared_actions_revision_env_names_the_sha_the_action_is_pinned_to()
             assert s["env"]["RELEASE_CANDIDATE_SHARED_ACTIONS_REPOSITORY"] == "rapidsai/shared-actions"
 
 
-REUSE_ACTIONS_SHA = "e71d3d08ad8cfb0f08bd6ea16016eab399dca1b0"
+REUSE_ACTIONS_SHA = "fc8ab87c40d7b2f961c2af4eb65c81b3ceff6505"
 
 
 def test_every_shared_actions_step_uses_the_revision_that_keys_docker_rows():
