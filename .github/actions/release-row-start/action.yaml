@@ -1,0 +1,227 @@
+# Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+name: Start a release build row
+description: >-
+  Everything a release build does before its build script: check what the caller passed, check out the producer,
+  install the dependencies built in the same release, and set up the compiler cache. The release build workflows call
+  it first, and skip their later steps when it reports that an earlier run already built the row.
+
+inputs:
+  image:
+    description: The image the job runs in; it must be the release's own, by digest.
+    required: true
+  ci-image:
+    description: "Which CI image that must be: ci-conda or ci-wheel."
+    required: true
+  producer-repository:
+    description: The producer repository to check out and build, as owner/name.
+    required: true
+  producer-repository-id:
+    description: The producer's numeric GitHub repository ID.
+    required: true
+  producer-sha:
+    description: The producer commit to check out.
+    required: true
+  branch:
+    description: The branch the run is for; empty means the caller's.
+    required: true
+  date:
+    description: Date (YYYY-MM-DD) the run is for.
+    required: true
+  gh-token:
+    description: The token whose API limits to print (a composite action cannot read secrets).
+    required: true
+  train-sha256:
+    description: SHA-256 of the release train.
+    required: true
+  row-entrypoint:
+    description: The calling workflow's name; part of the row's reuse key.
+    required: true
+  row-identity:
+    description: The release file's static inputs for this job, as JSON; part of the row's reuse key.
+    required: true
+  artifact-family:
+    description: "What the row builds: conda, wheel or maven."
+    required: true
+  unit-id:
+    description: The release unit, for a producer whose unit is not named after its repository (Maven).
+    required: false
+    default: ""
+  prepare-conda-channel:
+    description: "'true' to build a local conda channel from the release's own packages."
+    required: false
+    default: "false"
+  package-escrow-bucket:
+    description: Passed to dependency setup.
+    required: true
+  package-escrow-region:
+    description: Passed to dependency setup.
+    required: true
+  package-escrow-snapshot:
+    description: Passed to dependency setup.
+    required: true
+  package-escrow-channels:
+    description: Passed to dependency setup.
+    required: true
+  sccache-dist-request-timeout:
+    description: Seconds the sccache client waits for a distributed compilation.
+    required: true
+  arch:
+    description: The row's ARCH.
+    required: true
+  cuda-version:
+    description: The row's CUDA_VER.
+    required: true
+  python-version:
+    description: The row's PY_VER.
+    required: true
+
+outputs:
+  reused:
+    description: "'true' when an earlier complete run already built this row, so there is nothing left to do."
+    value: ${{ steps.row-reuse.outputs.reused }}
+
+runs:
+  using: composite
+  steps:
+    - name: Require the train's verified candidate image
+      shell: bash
+      env:
+        IMAGE: ${{ inputs.image }}
+        CI_IMAGE: ${{ inputs.ci-image }}
+      run: | # zizmor: ignore[github-env] - only an exact image digest gets that far
+        if [[ "${CI_IMAGE}" != ci-conda && "${CI_IMAGE}" != ci-wheel ]]; then
+          echo "release builds run in a ci-conda or ci-wheel image, not '${CI_IMAGE}'" >&2
+          exit 1
+        fi
+        if [[ ! "${IMAGE}" =~ ^ghcr\.io/rapidsai/release-candidates/${CI_IMAGE}@sha256:[0-9a-f]{64}$ ]]; then
+          echo "this row has no verified candidate image (got '${IMAGE}'); release builds run only in their train's ${CI_IMAGE} image" >&2
+          exit 1
+        fi
+        # Dependency setup puts the exact image into the row's reuse key.
+        echo "RELEASE_CANDIDATE_RUNTIME_IMAGE=${IMAGE}" >> "${GITHUB_ENV}"
+    - name: Require the release's train and producer
+      shell: bash
+      env:
+        TRAIN_SHA256: ${{ inputs.train-sha256 }}
+        PRODUCER_REPOSITORY_ID: ${{ inputs.producer-repository-id }}
+        REPOSITORY: ${{ inputs.producer-repository }}
+      run: |
+        # A release build always names its train; a blank or malformed digest is an error, never a reason to look one up.
+        if [[ ! "${TRAIN_SHA256}" =~ ^[0-9a-f]{64}$ ]]; then
+          echo "release builds require train-sha256 to be 64 lowercase hex characters (got '${TRAIN_SHA256}')" >&2
+          exit 1
+        fi
+        # Later steps name the producer only by these two inputs; nothing falls back to the calling repository.
+        if [[ ! "${PRODUCER_REPOSITORY_ID}" =~ ^[1-9][0-9]*$ ]]; then
+          echo "release builds require producer-repository-id to be a numeric repository ID (got '${PRODUCER_REPOSITORY_ID}')" >&2
+          exit 1
+        fi
+        if [[ ! "${REPOSITORY}" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
+          echo "release builds require producer-repository to name the producer as owner/name (got '${REPOSITORY}')" >&2
+          exit 1
+        fi
+    - name: Check out the producer
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        repository: ${{ inputs.producer-repository }}
+        ref: ${{ inputs.producer-sha }}
+        fetch-depth: 0
+        persist-credentials: false
+    - name: Standardize repository information
+      shell: bash
+      env:
+        RAPIDS_REPOSITORY: ${{ inputs.producer-repository }}
+        RAPIDS_REF_NAME: ${{ inputs.branch || github.ref_name }}
+        RAPIDS_NIGHTLY_DATE: ${{ inputs.date }}
+      run: | # zizmor: ignore[github-env] - values with a line break are refused first
+        # A line break would let a value set another variable. The gate above already checked the repository.
+        if [[ "${RAPIDS_REF_NAME}${RAPIDS_NIGHTLY_DATE}" == *$'\n'* ]]; then
+          echo "branch and date must each be one line" >&2
+          exit 1
+        fi
+        {
+          echo "RAPIDS_REPOSITORY=${RAPIDS_REPOSITORY}"
+          echo "RAPIDS_SHA=$(git rev-parse HEAD)"
+          echo "RAPIDS_REF_NAME=${RAPIDS_REF_NAME}"
+          echo "RAPIDS_NIGHTLY_DATE=${RAPIDS_NIGHTLY_DATE}"
+        } >> "${GITHUB_ENV}"
+    # The proxy caches resolve only inside NVIDIA's runner network; on a GitHub-hosted runner the action would point
+    # apt, conda and pip at hosts that do not resolve.
+    - name: Setup proxy cache
+      if: runner.environment == 'self-hosted'
+      uses: nv-gha-runners/setup-proxy-cache@eadc57871cde0c92a223d0f486ab669a2360f978
+      continue-on-error: true
+      with:
+        enable-apt: true
+        enable-conda: true
+        enable-pip: true
+        enable-pypi-anaconda: true
+    - name: Configure candidate dependency store credentials
+      uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+      with:
+        aws-region: us-east-2
+        # sccache reads these credentials once, when its server starts, and uses them for the whole compile: with
+        # one-hour sessions every cache read and write after the hour failed (release run 46293193320, cuvs
+        # cpp-build: 107 minutes, 12,359 cache read errors). 8 h covers the longest job timeout (480 minutes).
+        # AssumeRoleWithWebIdentity refuses a duration above the role's max_session_duration, so
+        # gha-oidc-rc-release-build's maximum (release-tracking Terraform) must be at least 28800 and applied first.
+        role-duration-seconds: 28800 # 8h
+        role-to-assume: arn:aws:iam::279114543810:role/gha-oidc-rc-release-build
+    # Dependency setup reads the version of a unit named by unit-id itself.
+    - name: Select frozen release-candidate unit version
+      if: ${{ inputs.unit-id == '' }}
+      uses: $/.github/actions/select-candidate-version
+      with:
+        train-sha256: ${{ inputs.train-sha256 }}
+        artifact-family: ${{ inputs.artifact-family }}
+        producer-repository: ${{ inputs.producer-repository }}
+        producer-sha: ${{ env.RAPIDS_SHA }}
+    - name: Prepare candidate dependencies and build policy
+      uses: rapidsai/shared-actions/release-candidate-dependencies@da2dbabdc372caa103bc128a287f8c30715edfc4 # claude/actions-39-plan-patches
+      with:
+        package-escrow-bucket: ${{ inputs.package-escrow-bucket }}
+        package-escrow-region: ${{ inputs.package-escrow-region }}
+        package-escrow-snapshot: ${{ inputs.package-escrow-snapshot }}
+        package-escrow-channels: ${{ inputs.package-escrow-channels }}
+        row-entrypoint: ${{ inputs.row-entrypoint }}
+        row-identity: ${{ inputs.row-identity }}
+        producer-repository: ${{ inputs.producer-repository }}
+        producer-sha: ${{ env.RAPIDS_SHA }}
+        train-sha256: ${{ inputs.train-sha256 }}
+        prepare-conda-channel: ${{ inputs.prepare-conda-channel }}
+        artifact-family: ${{ inputs.artifact-family }}
+        unit-id: ${{ inputs.unit-id }}
+        arch: ${{ inputs.arch }}
+        cuda-version: ${{ inputs.cuda-version }}
+        python-version: ${{ inputs.python-version }}
+    - name: Reuse this row from an earlier complete run
+      id: row-reuse
+      if: ${{ env.RELEASE_CANDIDATE_ROW_REUSE_KEY != '' }}
+      shell: bash
+      run: candidate-row-reuse
+    # The train decides whether a release build uses the compiler cache, and dependency setup exports its choice. The
+    # build then needs the same sccache-dist client and OIDC-exchanged token as CI builds to authenticate.
+    - name: Setup sccache-dist
+      if: ${{ env.RAPIDS_RELEASE_CANDIDATE_SCCACHE == 'true' && steps.row-reuse.outputs.reused != 'true' }}
+      uses: rapidsai/shared-actions/setup-sccache-dist@da2dbabdc372caa103bc128a287f8c30715edfc4 # claude/actions-39-plan-patches
+      with:
+        log-file: "${{ env.RAPIDS_ARTIFACTS_DIR }}/sccache.log"
+        request-timeout: ${{ inputs.sccache-dist-request-timeout }}
+    # Build scripts stop the sccache server when they finish, and its counters go with it; this records them first, for
+    # the check in release-row-finish.
+    - name: Record this build's sccache counters
+      if: ${{ env.RAPIDS_RELEASE_CANDIDATE_SCCACHE == 'true' && steps.row-reuse.outputs.reused != 'true' }}
+      uses: $/.github/actions/release-sccache-stats
+      with:
+        mode: install
+    - name: Check GitHub API rate limits
+      if: ${{ steps.row-reuse.outputs.reused != 'true' }}
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.gh-token }}
+      run: |
+        if ! type gh >/dev/null; then
+            echo "'gh' CLI is not installed... skipping rate-limits check"
+        else
+            gh api /rate_limit | jq .
+        fi

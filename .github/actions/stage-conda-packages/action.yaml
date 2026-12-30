@@ -1,0 +1,36 @@
+# Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+name: Stage a release build's conda packages
+description: Name a conda build's artifact, show what it built, and collect every channel it filled for the release catalog.
+
+inputs:
+  package-type:
+    description: "The rapids-package-name type of the build: conda_cpp or conda_python."
+    required: true
+  build-outputs:
+    description: Every output the build script reported, as one JSON object.
+    required: true
+  staged-channels:
+    description: "'true' when the build script fills several channels and reports each as <package>_output_dir."
+    required: false
+    default: "false"
+
+outputs:
+  package-name:
+    description: The artifact name of what was built.
+    value: ${{ steps.stage.outputs.package-name }}
+  artifact-directory:
+    description: The one channel every built package was copied to.
+    value: ${{ steps.stage.outputs.artifact-directory }}
+
+runs:
+  using: composite
+  steps:
+    - name: Stage the built conda packages
+      id: stage
+      shell: bash
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+        PACKAGE_TYPE: ${{ inputs.package-type }}
+        BUILD_OUTPUTS: ${{ inputs.build-outputs }}
+        STAGED_CHANNELS: ${{ inputs.staged-channels }}
+      run: bash "${ACTION_PATH}/stage.sh"

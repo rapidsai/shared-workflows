@@ -1,0 +1,98 @@
+# Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+name: Finish a release build row
+description: >-
+  Upload what a release build staged and record its digests in the release catalog, then fail the row if its compiler
+  cache was broken. Call it only after a successful build of a row that was not reused.
+
+inputs:
+  producer-repository:
+    description: The producer repository, as owner/name; it names the catalog unit.
+    required: true
+  artifact-family:
+    description: "What the row built: conda or wheel. Leave it out when config is given."
+    required: false
+    default: ""
+  artifact-directory:
+    description: Where the build's packages were staged. Leave it out when config is given.
+    required: false
+    default: ""
+  config:
+    description: A complete catalog configuration, for a unit that is not named after its repository (Maven).
+    required: false
+    default: ""
+  source-artifact-name:
+    description: The row's artifact name in the catalog.
+    required: true
+  train-sha256:
+    description: SHA-256 of the release train.
+    required: true
+  job:
+    description: This job's key in the release file.
+    required: true
+  arch:
+    description: The row's ARCH.
+    required: true
+  cuda-version:
+    description: The row's CUDA_VER.
+    required: true
+  python-version:
+    description: The row's PY_VER.
+    required: true
+
+runs:
+  using: composite
+  steps:
+    # The catalog unit is the producer's: a release build runs in release-tracking and builds another repository, so
+    # the calling repository's name would name a unit the train does not have.
+    - name: Name the release catalog unit
+      id: catalog
+      shell: bash
+      env:
+        REPOSITORY: ${{ inputs.producer-repository }}
+        FAMILY: ${{ inputs.artifact-family }}
+        DIRECTORY: ${{ inputs.artifact-directory }}
+        CONFIG: ${{ inputs.config }}
+      run: |
+        if [[ -n "${CONFIG}" ]]; then
+          if [[ -n "${FAMILY}${DIRECTORY}" ]]; then
+            echo "give either config or artifact-family and artifact-directory, not both" >&2
+            exit 1
+          fi
+          config="$(jq -ce 'objects' <<<"${CONFIG}")"
+        else
+          if [[ "${FAMILY}" != conda && "${FAMILY}" != wheel ]] || [[ -z "${DIRECTORY}" ]]; then
+            echo "artifact-family must be conda or wheel, with an artifact-directory (got '${FAMILY}', '${DIRECTORY}')" >&2
+            exit 1
+          fi
+          if [[ ! "${REPOSITORY}" =~ ^[A-Za-z0-9_.-]+/([A-Za-z0-9_.-]+)$ ]]; then
+            echo "cannot name the release catalog unit for repository '${REPOSITORY}'" >&2
+            exit 1
+          fi
+          config="$(jq -nc --arg key "${FAMILY}:${BASH_REMATCH[1]}" --arg directory "${DIRECTORY}" \
+            '{release_catalog_key: $key, artifact_directory: $directory}')"
+        fi
+        echo "config=${config}" >> "${GITHUB_OUTPUT}"
+    - name: Configure release-candidate store credentials
+      uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+      with:
+        aws-region: us-east-2
+        role-duration-seconds: 3600 # 1h
+        role-to-assume: arn:aws:iam::279114543810:role/gha-oidc-rc-release-build
+    - name: Create the release catalog companion
+      uses: rapidsai/shared-actions/release-catalog-dispatch@da2dbabdc372caa103bc128a287f8c30715edfc4 # claude/actions-39-plan-patches
+      with:
+        producer-repository: ${{ inputs.producer-repository }}
+        config: ${{ steps.catalog.outputs.config }}
+        source-artifact-name: ${{ inputs.source-artifact-name }}
+        train-sha256: ${{ inputs.train-sha256 }}
+        upload-to-s3: 'true'
+        job: ${{ inputs.job }}
+        arch: ${{ inputs.arch }}
+        cuda-version: ${{ inputs.cuda-version }}
+        python-version: ${{ inputs.python-version }}
+    # Last, so the row's outputs are uploaded and cataloged first and a failure here loses no work.
+    - name: Fail on sccache cache errors in this build
+      if: ${{ env.RAPIDS_RELEASE_CANDIDATE_SCCACHE == 'true' }}
+      uses: $/.github/actions/release-sccache-stats
+      with:
+        mode: check

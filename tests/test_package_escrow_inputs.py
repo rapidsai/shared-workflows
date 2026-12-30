@@ -42,7 +42,7 @@ def _dependency_steps(document, *, train_inputs_only=False):
 
 
 def test_every_dependency_workflow_is_found():
-    assert len(_dependency_workflows()) == 1
+    assert len(_dependency_workflows()) == 2
 
 
 @pytest.mark.parametrize("path", _dependency_workflows(), ids=lambda path: path.name)
@@ -131,6 +131,7 @@ MATRIX_ROW = {
     "image": "${{ matrix.LINUX_VER }}",
 }
 REPORT_ROWS = {
+    "conda-cpp-build-release.yaml": {"job": RELEASE_ROW, "artifact-family": "conda", **MATRIX_ROW},
     "ci-images-build-release.yaml": {
         "job": "ci-imgs--candidate-images",
         "artifact-family": "container",
