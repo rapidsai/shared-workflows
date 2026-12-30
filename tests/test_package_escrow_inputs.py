@@ -1,0 +1,137 @@
+# Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+"""Every workflow that prepares candidate dependencies can serve the package escrow and passes the train's choice on."""
+
+from pathlib import Path
+
+import pytest
+import yaml
+
+WORKFLOWS = Path(__file__).resolve().parents[1] / ".github/workflows"
+ESCROW_INPUTS = ("package-escrow-bucket", "package-escrow-region", "package-escrow-snapshot", "package-escrow-channels")
+
+
+# Dependency setup, called directly or through the action that starts every package row (which passes these inputs on).
+SETUPS = ("rapidsai/shared-actions/release-candidate-dependencies@", "$/.github/actions/release-row-start")
+
+# Workflows whose only dependency setup reads the train alone: they install nothing, so they take no escrow inputs.
+TRAIN_INPUTS_ONLY_WORKFLOWS = set()
+
+
+def _dependency_workflows():
+    return sorted(
+        path
+        for path in WORKFLOWS.glob("*.yaml")
+        if any(use in path.read_text() for use in SETUPS) and path.name not in TRAIN_INPUTS_ONLY_WORKFLOWS
+    )
+
+
+def _is_setup(step):
+    return str(step.get("uses", "")).startswith(SETUPS)
+
+
+def _is_train_inputs_only(step):
+    """Setup for a job that installs nothing (docker's multiarch manifest job): it serves no escrow."""
+    return step.get("with", {}).get("train-inputs-only") == "true"
+
+
+def _dependency_steps(document, *, train_inputs_only=False):
+    for job in document["jobs"].values():
+        for step in job.get("steps", []):
+            if _is_setup(step) and _is_train_inputs_only(step) == train_inputs_only:
+                yield step
+
+
+def test_every_dependency_workflow_is_found():
+    assert len(_dependency_workflows()) == 1
+
+
+@pytest.mark.parametrize("path", _dependency_workflows(), ids=lambda path: path.name)
+def test_workflow_takes_the_escrow_inputs_as_optional_strings(path):
+    inputs = yaml.safe_load(path.read_text())[True]["workflow_call"]["inputs"]
+    for name in ESCROW_INPUTS:
+        assert inputs[name]["type"] == "string", name
+        if path.name == "docker-images-build-release.yaml":
+            # That workflow's contract is that the caller states every input; empty values mean "no escrow".
+            assert inputs[name]["required"] is True and "default" not in inputs[name], name
+        else:
+            assert inputs[name]["required"] is False, name
+            assert inputs[name]["default"] == ("conda-forge" if name.endswith("channels") else ""), name
+
+
+@pytest.mark.parametrize("path", _dependency_workflows(), ids=lambda path: path.name)
+def test_every_dependency_step_passes_the_escrow_inputs_unchanged(path):
+    steps = list(_dependency_steps(yaml.safe_load(path.read_text())))
+    assert steps
+    for step in steps:
+        for name in ESCROW_INPUTS:
+            assert step["with"][name] == f"${{{{ inputs.{name} }}}}", f"{path.name}: {step.get('name')} {name}"
+
+
+REPORT = "rapidsai/shared-actions/package-escrow-proxy/report@"
+
+
+def _dependency_jobs(document):
+    for name, job in document["jobs"].items():
+        steps = job.get("steps", [])
+        if any(_is_setup(step) and not _is_train_inputs_only(step) for step in steps):
+            yield name, steps
+
+
+REUSED = "steps.row-reuse.outputs.reused != 'true'"
+
+
+@pytest.mark.parametrize("path", _dependency_workflows(), ids=lambda path: path.name)
+def test_every_dependency_job_ends_by_reporting_what_it_took_from_the_escrow(path):
+    # A row that served the escrow shows its snapshot, the packages it took and any the snapshot lacked; in a row
+    # without the escrow the report action does nothing.
+    for job, steps in _dependency_jobs(yaml.safe_load(path.read_text())):
+        reports = [step for step in steps if str(step.get("uses", "")).startswith(REPORT)]
+        assert len(reports) == 1, f"{path.name}:{job}"
+        assert steps[-1] is reports[0], f"{path.name}:{job} must report last"
+        reused = any(step.get("id") == "row-reuse" for step in steps)
+        if path.name == "docker-images-build-release.yaml":
+            # That file allows no failure-path condition, so its rows report only after a successful build.
+            expected = f"${{{{ {REUSED} }}}}"
+        elif reused:
+            # A failed build still reports (its refused packages are the clue); a reused row installed nothing.
+            expected = f"${{{{ (!cancelled()) && {REUSED} }}}}"
+        else:
+            expected = "${{ !cancelled() }}"
+        assert reports[0]["if"] == expected, f"{path.name}:{job}"
+
+
+# A job's row in the release file, and what tells its matrix rows apart. Release run 50582001203 reported every row as
+# the reusable workflow's own job "build", and its escrow summary counted one row instead of 208.
+RELEASE_ROW = "${{ inputs.job }}"
+MATRIX_ROW = {
+    "cuda-version": "${{ matrix.CUDA_VER }}",
+    "python-version": "${{ matrix.PY_VER }}",
+    "arch": "${{ matrix.ARCH }}",
+    "image": "${{ matrix.LINUX_VER }}",
+}
+REPORT_ROWS = {
+    "ci-images-build-release.yaml": {
+        "job": "ci-imgs--candidate-images",
+        "artifact-family": "container",
+        "cuda-version": "${{ matrix.CUDA_VER }}",
+        "python-version": "${{ matrix.PYTHON_VER }}",
+        "arch": "${{ matrix.ARCH }}",
+        "image": "${{ matrix.IMAGE_REPO }} ${{ matrix.LINUX_VER }}",
+    },
+}
+
+
+@pytest.mark.parametrize("path", _dependency_workflows(), ids=lambda path: path.name)
+def test_every_escrow_report_names_its_row(path):
+    for job, steps in _dependency_jobs(yaml.safe_load(path.read_text())):
+        (report,) = [step for step in steps if str(step.get("uses", "")).startswith(REPORT)]
+        row = report.get("with") or {}
+        assert row.get("job") and row.get("artifact-family"), f"{path.name}:{job} reports no row"
+        assert row["job"] not in {"build", "${{ github.job }}"}, f"{path.name}:{job} names the reusable job"
+        if path.name in REPORT_ROWS:
+            assert row == REPORT_ROWS[path.name], f"{path.name}:{job}"
+
+
+def test_every_release_build_workflow_has_its_report_row_checked():
+    release = {path.name for path in _dependency_workflows() if path.name.endswith("-release.yaml")}
+    assert release == set(REPORT_ROWS)

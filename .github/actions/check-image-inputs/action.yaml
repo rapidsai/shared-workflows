@@ -1,0 +1,37 @@
+# Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+name: Check an image build's inputs
+description: Refuse a release image job whose caller, commit, train, version or build time is not one a release passes.
+
+inputs:
+  sha:
+    description: The commit of the image repository to build.
+    required: true
+  train-sha256:
+    description: SHA-256 of the release train.
+    required: true
+  rapids-version:
+    description: The release's YY.MM version.
+    required: true
+  build-datetime:
+    description: The build time, as YYMMDDHHMMSS. Leave it out where the workflow takes none; a blank one is refused.
+    required: false
+    default: unused
+
+runs:
+  using: composite
+  steps:
+    - name: Check the caller's inputs
+      shell: bash
+      env:
+        SOURCE_SHA: ${{ inputs.sha }}
+        TRAIN_SHA256: ${{ inputs.train-sha256 }}
+        RAPIDS_VERSION: ${{ inputs.rapids-version }}
+        BUILD_DATETIME: ${{ inputs.build-datetime }}
+        CALLER: ${{ github.repository }}
+      run: |
+        [[ "${SOURCE_SHA}" =~ ^[0-9a-f]{40}$ ]] || { echo 'sha must be a full commit SHA' >&2; exit 1; }
+        [[ "${TRAIN_SHA256}" =~ ^[0-9a-f]{64}$ ]] || { echo 'train-sha256 must be a SHA-256' >&2; exit 1; }
+        [[ "${RAPIDS_VERSION}" =~ ^[0-9]{2}\.[0-9]{2}$ ]] || { echo 'rapids-version must be YY.MM' >&2; exit 1; }
+        [[ "${BUILD_DATETIME}" == unused || "${BUILD_DATETIME}" =~ ^[0-9]{12}$ ]] \
+          || { echo 'build-datetime must be YYMMDDHHMMSS' >&2; exit 1; }
+        [[ "${CALLER}" == rapidsai/release-tracking ]] || { echo 'only release-tracking runs release builds' >&2; exit 1; }
