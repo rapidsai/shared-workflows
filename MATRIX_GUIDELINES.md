@@ -128,6 +128,15 @@ All of this happens on `main`, so the migration never gets out of sync with othe
 Several migrations can run at once, each with its own matrix (e.g. `matrix_type: pull-request,cuda-13.4,python-3.15`).
 If a release branch is cut during a migration, the migration matrix is included in that branch, so the migration can finish there during burndown.
 
+### Release builds follow this matrix
+
+The build matrices (`conda-cpp-build`, `conda-python-build`, `wheels-build`) are the only place to choose the CUDA versions, Python versions and operating system that RAPIDS packages build with.
+RAPIDS releases read their package rows from here, and take the CI images they rebuild and the CUDA versions they lock dependencies for from those same rows.
+Do not copy the versions into another repository.
+
+When a build matrix moves to a new CUDA minor version, [ci-imgs](https://github.com/rapidsai/ci-imgs) must already publish `ci-conda` and `ci-wheel` images for it: a release cannot be generated without them.
+Use one CUDA minor version per major version in the build matrices, because a release locks dependencies once per major version.
+
 ### Modifying or removing versions from the matrix
 
 When modifying or removing matrix elements, it may not be necessary to do the full rollout procedure above.

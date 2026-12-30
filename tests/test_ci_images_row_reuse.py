@@ -90,7 +90,10 @@ def check_row(tmp_path, *, row=None, full=FULL, computed=FULL, bases=BASES):
     checkout = tmp_path / "checkout"
     (checkout / "ci").mkdir(parents=True)
     (checkout / "VERSION").write_text("26.12.00\n")
-    (checkout / "ci/compute-candidate-matrix.sh").write_text(f"#!/bin/bash\necho '{json.dumps(computed)}'\n")
+    (checkout / "ci/compute-candidate-matrix.sh").write_text(
+        f"#!/bin/bash\nprintf '%s' \"${{CANDIDATE_IMAGE_VERSIONS:-}}\" > '{tmp_path}/versions'\n"
+        f"echo '{json.dumps(computed)}'\n"
+    )
     for path in (bin_directory / "aws", bin_directory / "git", checkout / "ci/compute-candidate-matrix.sh"):
         path.chmod(0o755)
     _, check = step("row")
@@ -122,6 +125,16 @@ def test_a_row_names_its_artifact_from_its_image_and_takes_its_bases_from_the_tr
     assert result.returncode == 0, result.stderr
     assert outputs["artifact"] == "ci-images-ci-conda-26_12-cuda13_4_3-rockylinux8-py3_12-amd64"
     assert json.loads(outputs["base-images"]) == BASES[KEY]
+
+
+def test_a_row_asks_ci_imgs_for_the_versions_the_release_file_names(tmp_path):
+    result, _ = check_row(tmp_path)
+    assert result.returncode == 0, result.stderr
+    asked = json.loads((tmp_path / "versions").read_text())
+    expected = {(row["CUDA_VER"], row["LINUX_VER"], row["PYTHON_VER"]) for row in FULL["include"]}
+    assert {(item["CUDA_VER"], item["LINUX_VER"], item["PYTHON_VER"]) for item in asked} == expected
+    assert len(asked) == len(expected)
+    assert all(set(item) == {"CUDA_VER", "LINUX_VER", "PYTHON_VER"} for item in asked)
 
 
 # shared-actions release-catalog/upload-candidate-s3.sh rejects any other RELEASE_SOURCE_ARTIFACT_NAME. Release run

@@ -26,9 +26,10 @@ on:
         type: string
       candidate-full-matrix:
         description: >-
-          The whole image matrix ({"include": [...]}), as RAPIDS_VERSION_MAJOR_MINOR=<version>
-          ci/compute-candidate-matrix.sh printed it, written into the per-release workflow by its generator.
-          Every row re-runs that script at sha and fails if the matrix changed or does not hold the row.
+          The whole image matrix ({"include": [...]}), written into the per-release workflow by its generator: the
+          ci-imgs images for the CUDA, Linux and Python versions that the release's package builds use. Every row
+          asks ci/compute-candidate-matrix.sh at sha for the same versions and fails if the answer differs or does
+          not hold the row.
         required: true
         type: string
       candidate-row-identity:
@@ -167,7 +168,10 @@ jobs:
           fi
           # The rows are fixed in the release file; ci-imgs at the train's commit must still produce exactly them.
           # The reuse plan may pass only the rows that build, so the whole matrix comes separately.
-          matrix=$(ci/compute-candidate-matrix.sh)
+          # ci-imgs keeps no versions of its own: it is asked for the images the release file's rows name, which the
+          # generator took from the package builds' rows of matrix.yaml.
+          versions=$(jq -c '[.include[] | {CUDA_VER, LINUX_VER, PYTHON_VER}] | unique' <<<"${FULL_MATRIX}")
+          matrix=$(CANDIDATE_IMAGE_VERSIONS="${versions}" ci/compute-candidate-matrix.sh)
           if ! jq -e --argjson row "${ROW}" --argjson full "${FULL_MATRIX}" \
             '(.include | sort) == ($full.include | sort) and any($full.include[]; . == $row)' <<<"${matrix}" > /dev/null; then
             echo "::error title=ci-imgs matrix changed::ci-imgs ${SOURCE_SHA} no longer produces the release file's image matrix, or it lacks this row. Regenerate the release's ci-imgs matrix and its release workflow." >&2
