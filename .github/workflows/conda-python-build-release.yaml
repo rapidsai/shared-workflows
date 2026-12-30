@@ -1,0 +1,298 @@
+# Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# The release-build entrypoint that release-tracking's per-release workflow calls: one build job over a
+# precomputed matrix. Maintained by hand.
+on:
+  workflow_call:
+    inputs:
+      matrix:
+        description: >-
+          Precomputed build matrix (the JSON compute-matrix and prepare-build-matrix would produce), written
+          into the per-release workflow by its generator.
+        required: true
+        type: string
+      image-map:
+        description: >-
+          JSON map from each matrix row's image_key to its train's verified CI image,
+          ghcr.io/rapidsai/release-candidates/<ci-conda|ci-wheel>@sha256:<digest>.
+        required: true
+        type: string
+      job:
+        description: >-
+          This job's key in the release file (project--job-name). Each catalog document records it with the row's
+          matrix, so release readiness can check that every planned row produced catalog entries.
+        required: true
+        type: string
+      row-identity:
+        description: >-
+          The release file's static with: values for this job, as JSON, written by its generator. Dependency setup
+          keys the row on it, and the release file's reuse plan computes the same key before the job starts.
+        required: true
+        type: string
+      branch:
+        description: |
+          Git branch the workflow run targets.
+          This is required even when 'sha' is provided because it is also used for organizing artifacts.
+        type: string
+      date:
+        description: "Date (YYYY-MM-DD) this run is for. Used to organize artifacts produced by nightly builds"
+        type: string
+      sha:
+        description: "Full git commit SHA to check out"
+        type: string
+      build-datetime:
+        description: |
+          date-time to be used in build strings.
+          Unlike input 'date' (set in the call to the calling workflow), this is computed at runtime
+          by the calling workflow.
+        default: null
+        required: false
+        type: string
+      repo:
+        description: "The producer repository to check out and build, in '{org}/{repo}' form, e.g. 'rapidsai/cudf'"
+        required: true
+        type: string
+      producer-repository-id:
+        description: |
+          Numeric GitHub ID of the producer repository (repo). Shared actions and the reuse key name the producer by it;
+          the gate step refuses anything but a positive integer.
+        required: true
+        type: string
+      python-versions:
+        description: |
+          Optional comma-separated Python versions for release candidates (for example '3.12'); other versions
+          are removed from the matrix before matrix_filter. Empty keeps every version.
+        type: string
+        default: ''
+      node_type:
+        description: |
+          Suffix, without leading '-', indicating the type of machine to run jobs on (e.g., 'cpu4' or 'gpu-l4-latest-1').
+          Runner labels are of the form '{operating_system}-{arch}-{node_type}'.
+          See https://github.com/nv-gha-runners/enterprise-runner-configuration/blob/main/docs/runner-groups.md for a list
+          of valid values. 'github-hosted' runs each row on a standard GitHub-hosted runner instead (ubuntu-24.04 for
+          amd64, ubuntu-24.04-arm for arm64), which starts sooner than a self-hosted one but has fewer cores and no
+          NVIDIA proxy caches.
+        type: string
+        default: "cpu8"
+      script:
+        type: string
+        required: true
+        description: "Shell code to be executed in a step. Ideally this should just invoke a script managed in the repo the workflow runs from, like 'ci/build_python.sh'."
+      upload-artifacts:
+        type: boolean
+        default: true
+        required: false
+        description: "One of [true, false], true if artifacts should be uploaded to GitHub's artifact store"
+      package-escrow-bucket:
+        description: "Package escrow S3 bucket. Set with package-escrow-region and package-escrow-snapshot (all three or none) to resolve conda and PyPI packages from the escrow instead of the public indexes."
+        required: false
+        type: string
+        default: ""
+      package-escrow-region:
+        description: "AWS region of the package escrow bucket; see package-escrow-bucket."
+        required: false
+        type: string
+        default: ""
+      package-escrow-snapshot:
+        description: "Package escrow snapshot id recorded in the release train; see package-escrow-bucket."
+        required: false
+        type: string
+        default: ""
+      package-escrow-channels:
+        description: "Space-separated conda channels redirected to the escrow when it is enabled."
+        required: false
+        type: string
+        default: conda-forge
+      train-sha256:
+        description: "Canonical SHA-256 of the release train; the gate step refuses anything but 64 lowercase hex characters."
+        required: true
+        type: string
+      matrix_type:
+        description: "One or more comma-separated matrix types defined for this workflow's matrix in .github/actions/prepare-matrix/matrix.yaml, e.g. 'pull-request' or 'nightly'. Defaults to 'auto', which must be used alone and means 'choose a value based on what's provided via build_type'."
+        required: false
+        type: string
+        default: "auto"
+      matrix_filter:
+        description: |
+          jq expression which modifies the matrix.
+          For example, 'map(select(.ARCH == "amd64"))' to achieve "only run amd64 jobs".
+        type: string
+        default: "."
+      sccache-dist-request-timeout:
+        type: string
+        default: 7140
+        description: |
+          The maximum time (in seconds) the sccache client should wait for a distributed compilation to complete.
+      sccache-dist-token-secret-name:
+        type: string
+        required: false
+        description: |
+          The name of the secret that contains the token used to authenticate with the RAPIDS Build Engineering sccache-dist build cluster.
+      pure-conda:
+        required: false
+        type: string
+        default: "false"
+        description: |
+          "One of [true, false, cuda_major]. 'true' if the conda package is not
+          dependent on operating system, Python minor version, CPU architecture,
+          or CUDA version. 'cuda_major' if the package is not dependent on
+          operating system, Python minor version, or CPU architecture, but is
+          dependent on CUDA major version."
+      staged-channels:
+        required: false
+        type: boolean
+        default: false
+        description: |
+          The build script stages several Conda channels in one job and reports each directory as the step output
+          <package>_output_dir (cudf's ci/build_conda.sh: its C++ channel and a separate Python channel). Only the
+          release entrypoint collects them, merging every reported channel into the row's catalog artifact; the CI and
+          candidate builds refuse it rather than upload one channel and drop the rest.
+    secrets:
+      alternative-gh-token:
+        required: false
+        description: |
+          GitHub API token used in place of the default repo-level token anywhere that environment
+          variable GH_TOKEN is set. This is especially useful for downloading artifacts from other
+          private repos, which repo tokens do not have access to.
+          Must be passed explicitly by the caller (this workflow cannot look up caller secrets by name).
+
+defaults:
+  run:
+    shell: bash
+
+permissions:
+  actions: read
+  checks: none
+  contents: read
+  deployments: none
+  discussions: none
+  id-token: write
+  issues: none
+  packages: read
+  pages: none
+  pull-requests: read
+  repository-projects: none
+  security-events: none
+  statuses: none
+
+jobs:
+  build:
+    name: ${{ matrix.CUDA_VER }}, ${{ matrix.PY_VER }}, ${{ matrix.ARCH }}, ${{ matrix.LINUX_VER }}
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(inputs.matrix) }}
+    # An ARCH with no hosted runner gets a label no runner has; the first step also refuses it on any runner.
+    runs-on: "${{ inputs.node_type == 'github-hosted' && (matrix.ARCH == 'amd64' && 'ubuntu-24.04' || matrix.ARCH == 'arm64' && 'ubuntu-24.04-arm' || format('no-github-hosted-runner-for-{0}', matrix.ARCH)) || format('linux-{0}-{1}', matrix.ARCH, inputs.node_type) }}"
+    env:
+      RAPIDS_ARTIFACTS_DIR: ${{ github.workspace }}/artifacts
+    container:
+      image: ${{ fromJSON(inputs.image-map)[matrix.image_key] }} # zizmor: ignore[unpinned-images] - the first step requires a digest
+      credentials:
+        username: ${{ github.actor }}
+        password: ${{ github.token }}
+      env:
+        RAPIDS_BUILD_TYPE: release-candidate
+        RAPIDS_DATETIME_STRING: ${{ inputs.build-datetime }}
+    steps:
+      - name: Require the runner this row asked for
+        env:
+          NODE_TYPE: ${{ inputs.node_type }}
+          ROW_ARCH: ${{ matrix.ARCH }}
+          ACTUAL_ENVIRONMENT: ${{ runner.environment }}
+          ACTUAL_ARCH: ${{ runner.arch }}
+        run: |
+          case "${ROW_ARCH}" in
+            amd64) expected_arch=X64 ;;
+            arm64) expected_arch=ARM64 ;;
+            *) echo "this row's ARCH '${ROW_ARCH}' is not amd64 or arm64" >&2; exit 1 ;;
+          esac
+          expected_environment=self-hosted
+          if [[ "${NODE_TYPE}" == github-hosted ]]; then
+            expected_environment=github-hosted
+          fi
+          if [[ "${ACTUAL_ENVIRONMENT}" != "${expected_environment}" || "${ACTUAL_ARCH}" != "${expected_arch}" ]]; then
+            echo "node_type '${NODE_TYPE}' and ARCH '${ROW_ARCH}' need a ${expected_environment} ${expected_arch} runner, but this is a ${ACTUAL_ENVIRONMENT} ${ACTUAL_ARCH} runner" >&2
+            exit 1
+          fi
+      - name: Start this release row
+        id: row-reuse
+        uses: $/.github/actions/release-row-start
+        with:
+          image: ${{ fromJSON(inputs.image-map)[matrix.image_key] }}
+          ci-image: ci-conda
+          producer-repository: ${{ inputs.repo }}
+          producer-repository-id: ${{ inputs.producer-repository-id }}
+          producer-sha: ${{ inputs.sha }}
+          branch: ${{ inputs.branch }}
+          date: ${{ inputs.date }}
+          # NEEDS alternative-gh-token - API limits need to be for whatever token the build script uses.
+          gh-token: ${{ secrets.alternative-gh-token || github.token }}
+          train-sha256: ${{ inputs.train-sha256 }}
+          row-entrypoint: conda-python-build-release
+          row-identity: ${{ inputs.row-identity }}
+          artifact-family: conda
+          prepare-conda-channel: 'true'
+          package-escrow-bucket: ${{ inputs.package-escrow-bucket }}
+          package-escrow-region: ${{ inputs.package-escrow-region }}
+          package-escrow-snapshot: ${{ inputs.package-escrow-snapshot }}
+          package-escrow-channels: ${{ inputs.package-escrow-channels }}
+          sccache-dist-request-timeout: ${{ inputs.sccache-dist-request-timeout }}
+          arch: ${{ matrix.ARCH }}
+          cuda-version: ${{ matrix.CUDA_VER }}
+          python-version: ${{ matrix.PY_VER }}
+      - name: Python build
+        if: ${{ steps.row-reuse.outputs.reused != 'true' }}
+        id: python-build
+        run: |
+          ulimit -n "$(ulimit -Hn)"
+          : "${RAPIDS_RELEASE_CANDIDATE_UNIT_VERSION:?candidate unit version was not selected}"
+          export SETUPTOOLS_SCM_PRETEND_VERSION="${RAPIDS_RELEASE_CANDIDATE_UNIT_VERSION}"
+          # shellcheck disable=SC1090
+          source "${INPUTS_SCRIPT}"
+
+          # Capture RAPIDS_PACKAGE_NAME if set by the build script
+          if [[ -n "${RAPIDS_PACKAGE_NAME:-}" ]]; then
+            echo "rapids-package-name=${RAPIDS_PACKAGE_NAME}" >> "${GITHUB_OUTPUT}"
+          fi
+        env:
+          # NEEDS alternative-gh-token - may require a token with more permissions
+          GH_TOKEN: ${{ secrets.alternative-gh-token || github.token }}
+          INPUTS_SCRIPT: ${{ inputs.script }}
+          # opt out of conda sharded repodata
+          #
+          # TODO: remove these when this is resolved: https://github.com/conda/infrastructure/issues/1286#issuecomment-4628580232
+          CONDA_PLUGINS_USE_SHARDED_REPODATA: false
+          MAMBA_USE_SHARDED_REPODATA: false
+          RATTLER_SHARDED: false
+      - name: Stage the conda packages
+        id: stage
+        if: ${{ steps.row-reuse.outputs.reused != 'true' }}
+        uses: $/.github/actions/stage-conda-packages
+        with:
+          package-type: conda_python
+          build-outputs: ${{ toJSON(steps.python-build.outputs) }}
+          staged-channels: ${{ inputs.staged-channels }}
+      - name: Finish this release row
+        if: ${{ steps.row-reuse.outputs.reused != 'true' }}
+        uses: $/.github/actions/release-row-finish
+        with:
+          producer-repository: ${{ inputs.repo }}
+          artifact-family: conda
+          artifact-directory: ${{ steps.stage.outputs.artifact-directory }}
+          source-artifact-name: ${{ steps.stage.outputs.package-name }}
+          train-sha256: ${{ inputs.train-sha256 }}
+          job: ${{ inputs.job }}
+          arch: ${{ matrix.ARCH }}
+          cuda-version: ${{ matrix.CUDA_VER }}
+          python-version: ${{ matrix.PY_VER }}
+      # Names the escrow snapshot and what this row took from it, failed build included (refused packages are listed);
+      # a no-op when the escrow is off.
+      - name: Report what this job took from the package escrow
+        if: ${{ (!cancelled()) && steps.row-reuse.outputs.reused != 'true' }}
+        uses: rapidsai/shared-actions/package-escrow-proxy/report@da2dbabdc372caa103bc128a287f8c30715edfc4 # claude/actions-39-plan-patches
+        with:
+          job: ${{ inputs.job }}
+          artifact-family: conda
+          cuda-version: ${{ matrix.CUDA_VER }}
+          python-version: ${{ matrix.PY_VER }}
+          arch: ${{ matrix.ARCH }}
+          image: ${{ matrix.LINUX_VER }}

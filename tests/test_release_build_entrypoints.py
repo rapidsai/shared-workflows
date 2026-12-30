@@ -1,7 +1,10 @@
 # Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 """The release package builds: one job over a precomputed matrix, in the one release mode, around the shared actions."""
 
+import os
 import re
+import shutil
+import subprocess  # nosec B404 - runs a checked-in workflow step with bash and fixed test inputs
 from pathlib import Path
 
 import pytest
@@ -9,9 +12,10 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOWS = ROOT / ".github/workflows"
-FAMILIES = ("conda-cpp-build",)
+FAMILIES = ("conda-cpp-build", "conda-python-build")
 BUILD_STEPS = {
     "conda-cpp-build": "C++ build",
+    "conda-python-build": "Python build",
 }
 START = "$/.github/actions/release-row-start"
 FINISH = "$/.github/actions/release-row-finish"
@@ -117,6 +121,33 @@ def test_a_row_is_keyed_and_cataloged_as_its_own_build(family):
         assert settings["arch"] == "${{ matrix.ARCH }}"
         assert settings["cuda-version"] == "${{ matrix.CUDA_VER }}"
         assert settings["python-version"] == "${{ matrix.PY_VER }}"
+
+
+@pytest.mark.parametrize("family", [family for family in FAMILIES if family in ("conda-python-build", "wheels-build")])
+@pytest.mark.parametrize("version", ["26.12.0", ""])
+def test_a_python_build_runs_only_with_its_selected_version(tmp_path, family, version):
+    [build] = [step for step in job(family)["steps"] if step["name"] == BUILD_STEPS[family]]
+    marker, script = tmp_path / "sourced", tmp_path / "build.sh"
+    script.write_text(f'echo "${{SETUPTOOLS_SCM_PRETEND_VERSION}}" > "{marker}"\n')
+    result = subprocess.run(  # nosec B603 - checked-in step, test-controlled environment
+        [shutil.which("bash"), "-eo", "pipefail", "-c", build["run"]],
+        env={
+            "PATH": os.environ["PATH"],
+            "INPUTS_SCRIPT": str(script),
+            "RAPIDS_RELEASE_CANDIDATE_UNIT_VERSION": version,
+            "GITHUB_OUTPUT": os.devnull,
+        },
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if version:
+        assert result.returncode == 0, result.stderr
+        assert marker.read_text() == "26.12.0\n"
+    else:
+        assert result.returncode != 0
+        assert "candidate unit version was not selected" in result.stderr
+        assert not marker.exists()
 
 
 def test_no_release_build_restores_a_cache_from_outside_the_release():
