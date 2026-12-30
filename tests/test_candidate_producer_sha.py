@@ -26,7 +26,7 @@ STEPS = list(dependency_steps())
 
 def test_dependency_steps_exist():
     # Guard against the parametrized test silently covering nothing.
-    assert len(STEPS) >= 1
+    assert len(STEPS) >= 2
 
 
 @pytest.mark.parametrize(("workflow", "steps", "index"), STEPS)

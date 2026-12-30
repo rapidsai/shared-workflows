@@ -14,7 +14,7 @@ ESCROW_INPUTS = ("package-escrow-bucket", "package-escrow-region", "package-escr
 SETUPS = ("rapidsai/shared-actions/release-candidate-dependencies@", "$/.github/actions/release-row-start")
 
 # Workflows whose only dependency setup reads the train alone: they install nothing, so they take no escrow inputs.
-TRAIN_INPUTS_ONLY_WORKFLOWS = set()
+TRAIN_INPUTS_ONLY_WORKFLOWS = {"ci-images-index-release.yaml"}
 
 
 def _dependency_workflows():
@@ -65,6 +65,27 @@ def test_every_dependency_step_passes_the_escrow_inputs_unchanged(path):
     for step in steps:
         for name in ESCROW_INPUTS:
             assert step["with"][name] == f"${{{{ inputs.{name} }}}}", f"{path.name}: {step.get('name')} {name}"
+
+
+def test_train_inputs_only_setup_serves_no_escrow_and_only_the_index_jobs_use_it():
+    paths = [*_dependency_workflows(), *(WORKFLOWS / name for name in TRAIN_INPUTS_ONLY_WORKFLOWS)]
+    found = {
+        path.name: list(_dependency_steps(yaml.safe_load(path.read_text()), train_inputs_only=True)) for path in paths
+    }
+    assert {name for name, steps in found.items() if steps} == {
+        "ci-images-index-release.yaml",
+    }
+    for steps in found.values():
+        for step in steps:
+            assert not set(step["with"]) & set(ESCROW_INPUTS), step.get("name")
+
+
+@pytest.mark.parametrize("name", sorted(TRAIN_INPUTS_ONLY_WORKFLOWS))
+def test_a_workflow_that_installs_nothing_takes_no_escrow_inputs_and_has_no_full_setup(name):
+    document = yaml.safe_load((WORKFLOWS / name).read_text())
+    assert not set(document[True]["workflow_call"]["inputs"]) & set(ESCROW_INPUTS)
+    assert not list(_dependency_steps(document))
+    assert list(_dependency_steps(document, train_inputs_only=True))
 
 
 REPORT = "rapidsai/shared-actions/package-escrow-proxy/report@"
