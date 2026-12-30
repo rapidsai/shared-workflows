@@ -1,0 +1,20 @@
+# Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+name: Check a release build's sccache counters
+description: >-
+  Record the counters of every sccache server a release build stops (mode install, before the build), then fail the
+  job on cache read errors, write errors or timeouts (mode check, after the row's outputs are uploaded and cataloged).
+
+inputs:
+  mode:
+    description: "'install' before the build; 'check' as the job's last step."
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Record or check this build's sccache counters
+      shell: bash
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+        MODE: ${{ inputs.mode }}
+      run: bash "${ACTION_PATH}/stats.sh" "${MODE}"
