@@ -12,8 +12,8 @@ shopt -s nullglob
 shell_tests=("${repository_root}"/tests/*.sh)
 python_tests=("${repository_root}"/tests/test_*.py)
 if [[ ${#shell_tests[@]} -eq 0 && ${#python_tests[@]} -eq 0 ]]; then
-  echo "There are no tests in tests/ yet."
-  exit 0
+  echo "::error::There are no tests in tests/ to run." >&2
+  exit 1
 fi
 
 for test in "${shell_tests[@]}"; do
