@@ -1,0 +1,97 @@
+# Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# The release file's early sccache check: before any release build starts, prove on each architecture that a
+# compile is built by sccache-dist, written to the shared cache with the release-build role, and read back.
+# It runs on the runner host, not in the train's ci-wheel image: it needs only gcc, jq, the release images' sccache
+# and the train's gha-tools, so it does not wait for ci-imgs or pull a CUDA image for one small compile.
+# Release run 46293193320 compiled every project while every cache write failed, and nothing reported it.
+name: Check the release compiler cache
+
+on:
+  workflow_call:
+    inputs:
+      matrix:
+        description: >-
+          {"include": [...]} with one row per architecture the release builds run on: {"ARCH": "amd64"}, written into
+          the release file by its generator.
+        required: true
+        type: string
+      sccache:
+        description: The train's candidate_build_policy.sccache, "true" or "false". When false there is nothing to check.
+        required: true
+        type: string
+      node_type:
+        description: Runner label suffix; runner labels are linux-<arch>-<node_type>.
+        required: false
+        type: string
+        default: cpu4
+
+defaults:
+  run:
+    shell: bash
+
+permissions: {}
+
+jobs:
+  check:
+    name: ${{ matrix.ARCH }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(inputs.matrix) }}
+    runs-on: "linux-${{ matrix.ARCH }}-${{ inputs.node_type }}"
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      RAPIDS_BUILD_TYPE: release-candidate
+      RAPIDS_RELEASE_CANDIDATE_SCCACHE: ${{ inputs.sccache }}
+    steps:
+      - name: Require the train's sccache policy
+        env:
+          SCCACHE_POLICY: ${{ inputs.sccache }}
+        run: |
+          if [[ "${SCCACHE_POLICY}" != true && "${SCCACHE_POLICY}" != false ]]; then
+            echo "sccache must be true or false, not '${SCCACHE_POLICY}'" >&2
+            exit 1
+          fi
+      - name: Require the runner's tools
+        if: ${{ inputs.sccache == 'true' }}
+        run: |
+          missing=()
+          for tool in gcc jq curl tar sha256sum install od; do
+            command -v "${tool}" > /dev/null || missing+=("${tool}")
+          done
+          if (( ${#missing[@]} )); then
+            echo "the sccache check runs on the runner host, which lacks: ${missing[*]}" >&2
+            exit 1
+          fi
+          gcc --version | head -n 1
+      - name: Install the train's gha-tools
+        if: ${{ inputs.sccache == 'true' }}
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The release's gha-tools. The release-scripts
+          # generator reads this pin, and expects ref: among the keys straight after repository:, with no comment.
+          repository: rapidsai/gha-tools
+          ref: 53ba77eda5d3fe9880976b99242f6dd6f00f475c
+          path: release-sccache-check-gha-tools
+          persist-credentials: false
+      - name: Put the train's gha-tools on PATH
+        if: ${{ inputs.sccache == 'true' }}
+        run: echo "${GITHUB_WORKSPACE}/release-sccache-check-gha-tools/tools" >> "${GITHUB_PATH}"
+      - name: Configure release-build credentials
+        if: ${{ inputs.sccache == 'true' }}
+        uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+        with:
+          aws-region: us-east-2
+          role-duration-seconds: 3600 # 1h, the role's maximum session duration
+          role-to-assume: arn:aws:iam::279114543810:role/gha-oidc-rc-release-build
+      - name: Setup sccache-dist
+        if: ${{ inputs.sccache == 'true' }}
+        uses: rapidsai/shared-actions/setup-sccache-dist@da2dbabdc372caa103bc128a287f8c30715edfc4 # claude/actions-39-plan-patches
+        with:
+          # A release build waits up to two hours for a distributed compile; the check fails in minutes instead.
+          max-retries: 2
+          request-timeout: 300
+      - name: Write and read back the shared compiler cache
+        uses: $/.github/actions/check-release-sccache
