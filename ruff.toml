@@ -1,0 +1,10 @@
+# Copyright (c) 2026, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+line-length = 120
+target-version = "py312"
+
+[lint]
+select = ["B", "E", "F", "I", "S"]
+
+[lint.per-file-ignores]
+# Tests assert, run the repository's own scripts by name, and use fake credentials.
+"tests/**/*.py" = ["S101", "S105", "S603", "S607"]

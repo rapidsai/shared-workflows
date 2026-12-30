@@ -6,6 +6,12 @@ ci:
   skip: [actionlint-docker]
 
 repos:
+  - repo: https://github.com/astral-sh/ruff-pre-commit
+    rev: v0.16.10
+    hooks:
+      - id: ruff-check
+        args: [--fix]
+      - id: ruff-format
   - repo: https://github.com/pre-commit/pre-commit-hooks
     rev: v6.0.0
     hooks:
@@ -25,7 +31,7 @@ repos:
     rev: v0.11.0.1-1
     hooks:
       - id: shellcheck
-        files: ^ci/maven-publish/.*\.sh$
+        files: ^(ci/(?!release/)|\.github/actions/|tests/).*\.sh$
   - repo: https://github.com/rapidsai/pre-commit-hooks
     rev: v1.7.0
     hooks:
