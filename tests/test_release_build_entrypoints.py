@@ -12,11 +12,12 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOWS = ROOT / ".github/workflows"
-FAMILIES = ("conda-cpp-build", "conda-python-build", "wheels-build")
+FAMILIES = ("conda-cpp-build", "conda-python-build", "wheels-build", "maven-build")
 BUILD_STEPS = {
     "conda-cpp-build": "C++ build",
     "conda-python-build": "Python build",
     "wheels-build": "Build the wheel",
+    "maven-build": "Maven build",
 }
 START = "$/.github/actions/release-row-start"
 FINISH = "$/.github/actions/release-row-finish"
