@@ -42,7 +42,7 @@ def _dependency_steps(document, *, train_inputs_only=False):
 
 
 def test_every_dependency_workflow_is_found():
-    assert len(_dependency_workflows()) == 5
+    assert len(_dependency_workflows()) == 6
 
 
 @pytest.mark.parametrize("path", _dependency_workflows(), ids=lambda path: path.name)
@@ -73,6 +73,7 @@ def test_train_inputs_only_setup_serves_no_escrow_and_only_the_index_jobs_use_it
         path.name: list(_dependency_steps(yaml.safe_load(path.read_text()), train_inputs_only=True)) for path in paths
     }
     assert {name for name, steps in found.items() if steps} == {
+        "docker-images-build-release.yaml",
         "ci-images-index-release.yaml",
     }
     for steps in found.values():
@@ -142,6 +143,14 @@ REPORT_ROWS = {
         "python-version": "${{ matrix.PYTHON_VER }}",
         "arch": "${{ matrix.ARCH }}",
         "image": "${{ matrix.IMAGE_REPO }} ${{ matrix.LINUX_VER }}",
+    },
+    "docker-images-build-release.yaml": {
+        "job": "docker--candidate-images",
+        "artifact-family": "container",
+        "cuda-version": "${{ matrix.CUDA_VER }}",
+        "python-version": "${{ matrix.PYTHON_VER }}",
+        "arch": "${{ matrix.ARCH }}",
+        "image": "${{ matrix.LINUX_VER }}",
     },
 }
 
